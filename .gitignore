@@ -20,8 +20,10 @@ Cargo.lock.orig
 /stage
 /installer/windows/Output
 
-# Editor / local preview config (machine-specific paths)
-/.claude
+# Editor / local preview config (machine-specific paths) — but the project's
+# agent skills ARE shared (see .agents/skills, linked into .claude/skills).
+/.claude/*
+!/.claude/skills/
 
 # Env / secrets
 .env
