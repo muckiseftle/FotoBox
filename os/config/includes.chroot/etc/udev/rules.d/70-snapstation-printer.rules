@@ -1,0 +1,2 @@
+# Neu angeschlossene USB-Drucker automatisch in CUPS einrichten
+ACTION=="add", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_interface", ATTR{bInterfaceClass}=="07", TAG+="systemd", ENV{SYSTEMD_WANTS}+="snapstation-printer-setup.service"

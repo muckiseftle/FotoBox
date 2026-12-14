@@ -1,0 +1,67 @@
+# SnapStation-OS – Paketauswahl (Debian 13 "trixie", amd64)
+# Kernel und Firmware kommen aus trixie-backports (siehe archives/), damit
+# auch die neuesten Lenovo-ThinkPad-X13-Generationen voll unterstützt werden.
+
+# --- Basis -----------------------------------------------------------------
+systemd-sysv systemd-timesyncd dbus sudo locales console-setup keyboard-configuration
+user-setup bash-completion less nano curl jq ca-certificates
+unattended-upgrades
+whiptail
+zstd
+
+# --- Bootloader / Installation (UEFI, Secure Boot) --------------------------
+grub-efi-amd64 grub-efi-amd64-signed shim-signed efibootmgr
+plymouth plymouth-themes
+
+# --- Firmware & Treiber (Lenovo ThinkPad X13, Intel und AMD) ---------------
+firmware-linux-free
+firmware-misc-nonfree
+firmware-intel-graphics
+firmware-intel-misc
+firmware-amd-graphics
+firmware-iwlwifi
+firmware-realtek
+firmware-atheros
+firmware-mediatek
+firmware-brcm80211
+firmware-sof-signed
+firmware-cirrus
+intel-microcode
+amd64-microcode
+thermald
+fwupd
+fwupd-amd64-signed
+alsa-ucm-conf
+alsa-utils
+# Grafik & Videobeschleunigung
+mesa-va-drivers mesa-vulkan-drivers libgl1-mesa-dri
+intel-media-va-driver-non-free
+# Webcam (UVC) & Kamera
+v4l-utils
+gphoto2
+libgphoto2-6t64
+
+# --- Netzwerk ---------------------------------------------------------------
+network-manager
+wpasupplicant
+modemmanager
+avahi-daemon
+libnss-mdns
+bluez
+openssh-server
+
+# --- Drucken ----------------------------------------------------------------
+cups cups-client cups-filters cups-browsed
+ipp-usb
+printer-driver-gutenprint
+
+# --- Kiosk-Anzeige ------------------------------------------------------------
+cage
+wlr-randr
+chromium
+chromium-l10n
+pipewire pipewire-pulse wireplumber
+fonts-dejavu-core fonts-liberation2 fonts-noto-color-emoji
+
+# --- SnapStation (lokales Paket aus config/packages.chroot) ------------------
+snapstation

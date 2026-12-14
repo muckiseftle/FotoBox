@@ -1,0 +1,45 @@
+#!/bin/sh
+# SnapStation-OS: Systemeinstellungen im Image
+set -e
+
+# Kiosk-Benutzer (Anzeige läuft ohne Rechte)
+if ! id kiosk >/dev/null 2>&1; then
+    useradd --system --create-home --home-dir /var/lib/snapstation-kiosk \
+        --shell /usr/sbin/nologin --comment "SnapStation Kiosk" kiosk
+fi
+for g in video render input audio; do
+    getent group "$g" >/dev/null && usermod -aG "$g" kiosk
+done
+
+# Sprache, Zeitzone, Tastatur: Deutsch
+sed -i -e 's/^# *\(de_DE.UTF-8 UTF-8\)/\1/' -e 's/^# *\(en_US.UTF-8 UTF-8\)/\1/' /etc/locale.gen
+locale-gen
+update-locale LANG=de_DE.UTF-8
+ln -sf /usr/share/zoneinfo/Europe/Berlin /etc/localtime
+echo Europe/Berlin >/etc/timezone
+if [ -f /etc/default/keyboard ]; then
+    sed -i 's/^XKBLAYOUT=.*/XKBLAYOUT="de"/' /etc/default/keyboard
+fi
+
+# Dienste
+systemctl set-default graphical.target
+systemctl enable snapstation.service snapstation-update.path snapstation-update.timer
+systemctl enable snapstation-kiosk.service snapstation-printer-setup.service snapstation-ssh-keygen.service
+systemctl enable NetworkManager.service avahi-daemon.service cups.service
+systemctl disable ssh.service >/dev/null 2>&1 || true
+systemctl mask sleep.target suspend.target hibernate.target hybrid-sleep.target suspend-then-hibernate.target
+
+# Jede Installation bekommt eigene SSH-Schlüssel (snapstation-ssh-keygen.service)
+rm -f /etc/ssh/ssh_host_*
+
+# Startbildschirm
+theme=/usr/share/plymouth/themes/snapstation
+for f in /usr/share/plymouth/themes/spinner/*.png; do
+    [ -e "$theme/$(basename "$f")" ] || cp "$f" "$theme/"
+done
+plymouth-set-default-theme snapstation
+mkdir -p /etc/initramfs-tools/conf.d
+echo FRAMEBUFFER=y >/etc/initramfs-tools/conf.d/splash
+
+# Hostname / mDNS: http://snapstation.local
+echo snapstation >/etc/hostname

@@ -40,3 +40,4 @@ preview-data/
 # Local update-test scratch dirs
 tmp-update-test/
 tmp-zipcheck/
+/os/out/

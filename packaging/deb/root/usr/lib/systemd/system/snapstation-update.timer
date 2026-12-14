@@ -1,0 +1,11 @@
+[Unit]
+Description=SnapStation nachts und nach dem Start auf Updates prüfen
+
+[Timer]
+OnBootSec=5min
+OnCalendar=*-*-* 04:00
+RandomizedDelaySec=30min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

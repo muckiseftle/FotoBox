@@ -1,0 +1,171 @@
+#!/bin/bash
+# SnapStation-OS – Wartungsmenü (Text-Konsole, Strg+Alt+F2)
+set -u
+
+TITLE="SnapStation – Wartung"
+export NEWT_COLORS='root=,black window=,black border=white,black title=white,black textbox=white,black button=black,cyan actbutton=black,cyan compactbutton=white,black listbox=white,black actlistbox=black,cyan actsellistbox=black,cyan entry=white,black'
+
+pause() { echo; read -rp "Weiter mit Enter … " _; }
+msg() { whiptail --title "$TITLE" --msgbox "$1" 20 74; }
+ask() { whiptail --title "$TITLE" --yesno "$1" 12 74; }
+version() { dpkg-query -W -f='${Version}' snapstation 2>/dev/null || echo "?"; }
+default_get() { sed -n "s/^$1=//p" "$2" 2>/dev/null | tail -n 1; }
+default_set() { # Schlüssel Wert Datei
+    if grep -q "^#\?$1=" "$3"; then
+        sudo sed -i "s|^#\?$1=.*|$1=$2|" "$3"
+    else
+        echo "$1=$2" | sudo tee -a "$3" >/dev/null
+    fi
+}
+
+status() {
+    local ips printers cams
+    ips=$(hostname -I 2>/dev/null | tr ' ' '\n' | grep -v '^$' | grep -v ':' | sed 's|^|  http://|; s|$|/|')
+    printers=$(lpstat -p -d 2>/dev/null | sed 's/^/  /')
+    cams=$( (gphoto2 --auto-detect 2>/dev/null | tail -n +3; v4l2-ctl --list-devices 2>/dev/null | grep -v '^\s' ) | sed 's/^/  /')
+    msg "SnapStation v$(version)   ·   $(. /etc/os-release; echo "$PRETTY_NAME")
+Kernel $(uname -r)
+
+Dienste:  Server $(systemctl is-active snapstation)  ·  Anzeige $(systemctl is-active snapstation-kiosk)
+Auto-Update: $([ "$(default_get SNAP_AUTO_UPDATE /etc/default/snapstation)" = 0 ] && echo aus || echo an)  ·  Fernwartung (SSH): $(systemctl is-active ssh)
+
+Erreichbar unter:
+  http://$(hostname).local/
+${ips:-  (kein Netzwerk)}
+
+Drucker:
+${printers:-  (keiner eingerichtet)}
+
+Kameras:
+${cams:-  (keine erkannt)}
+
+Speicher frei: $(df -h --output=avail /var/lib | tail -n 1 | tr -d ' ')"
+}
+
+update_now() {
+    clear
+    echo "== System-Updates (Debian) =="
+    sudo apt-get update && sudo DEBIAN_FRONTEND=noninteractive apt-get -y \
+        -o Dpkg::Options::=--force-confold full-upgrade
+    echo
+    echo "== SnapStation =="
+    sudo snapstation-update
+    if [ -e /run/reboot-required ] || [ "$(ls /lib/modules | sort -V | tail -n 1)" != "$(uname -r)" ]; then
+        echo; echo "Ein neuer Kernel wurde installiert – bitte bei Gelegenheit neu starten."
+    fi
+    pause
+}
+
+firmware() {
+    clear
+    echo "== Firmware-/BIOS-Updates (LVFS) =="
+    echo "Das Gerät muss am Netzteil hängen. BIOS-Updates werden beim nächsten Neustart eingespielt."
+    echo
+    sudo fwupdmgr refresh --force
+    sudo fwupdmgr get-updates && sudo fwupdmgr update
+    pause
+}
+
+hotspot() {
+    if nmcli -t -f NAME connection show --active 2>/dev/null | grep -qx SnapStation-Hotspot; then
+        if ask "Der Fotobox-Hotspot ist an.\n\nAusschalten?"; then
+            sudo nmcli connection down SnapStation-Hotspot >/dev/null
+            sudo nmcli connection modify SnapStation-Hotspot connection.autoconnect no
+            msg "Hotspot ausgeschaltet."
+        fi
+        return
+    fi
+    local pw
+    pw=$(whiptail --title "$TITLE" --inputbox "Die Fotobox öffnet ein eigenes WLAN „SnapStation“. Gäste verbinden sich damit und öffnen http://10.42.0.1/ (Galerie, Teilen).\n\nHinweis: Gleichzeitig ist keine andere WLAN-Verbindung möglich.\n\nWLAN-Passwort (mind. 8 Zeichen):" 16 74 "fotobox1" 3>&1 1>&2 2>&3) || return
+    [ ${#pw} -ge 8 ] || { msg "Das Passwort braucht mindestens 8 Zeichen."; return; }
+    sudo nmcli connection delete SnapStation-Hotspot >/dev/null 2>&1
+    if sudo nmcli device wifi hotspot con-name SnapStation-Hotspot ssid SnapStation password "$pw" >/dev/null; then
+        sudo nmcli connection modify SnapStation-Hotspot connection.autoconnect yes connection.autoconnect-priority 100
+        msg "Hotspot ist an.\n\nWLAN:     SnapStation\nPasswort: $pw\nAdresse:  http://10.42.0.1/\n\nEr startet auch nach einem Neustart automatisch."
+    else
+        msg "Hotspot konnte nicht gestartet werden (kein WLAN-Adapter?)."
+    fi
+}
+
+autoupdate() {
+    local cur
+    cur=$(default_get SNAP_AUTO_UPDATE /etc/default/snapstation)
+    if [ "$cur" = 0 ]; then
+        ask "Automatische Updates sind AUS.\n\nEinschalten? (SnapStation-Updates nachts um 4 Uhr, Sicherheitsupdates täglich)" &&
+            default_set SNAP_AUTO_UPDATE 1 /etc/default/snapstation &&
+            sudo systemctl enable --now unattended-upgrades apt-daily.timer apt-daily-upgrade.timer >/dev/null 2>&1 &&
+            msg "Automatische Updates sind an."
+    else
+        ask "Automatische Updates sind AN.\n\nAusschalten? (z. B. während einer Veranstaltung)" &&
+            default_set SNAP_AUTO_UPDATE 0 /etc/default/snapstation &&
+            sudo systemctl disable --now apt-daily.timer apt-daily-upgrade.timer >/dev/null 2>&1 &&
+            msg "Automatische Updates sind aus. „Jetzt aktualisieren“ funktioniert weiterhin."
+    fi
+}
+
+ssh_toggle() {
+    if systemctl is-active -q ssh; then
+        ask "Fernwartung (SSH) ist an.\n\nAusschalten?" && sudo systemctl disable --now ssh >/dev/null 2>&1 && msg "SSH ist aus."
+    else
+        ask "Fernwartung (SSH) einschalten?\n\nAnmeldung dann mit: ssh $USER@$(hostname).local\nNur mit einem sicheren Passwort verwenden!" &&
+            sudo systemctl enable --now ssh >/dev/null 2>&1 && msg "SSH ist an: ssh $USER@$(hostname).local"
+    fi
+}
+
+display() {
+    local f=/etc/default/snapstation-kiosk rot scale
+    rot=$(whiptail --title "$TITLE" --default-item "$(default_get KIOSK_ROTATE $f)" --menu "Bildschirm drehen" 15 60 4 \
+        normal "Normal (quer)" 90 "90° (hochkant)" 180 "180° (Kopf)" 270 "270° (hochkant)" 3>&1 1>&2 2>&3) || return
+    scale=$(whiptail --title "$TITLE" --default-item "$(default_get KIOSK_SCALE $f)" --menu "Größe der Oberfläche" 15 60 5 \
+        1 "100 %" 1.25 "125 %" 1.5 "150 %" 0.8 "80 %" 3>&1 1>&2 2>&3) || return
+    default_set KIOSK_ROTATE "$rot" $f
+    default_set KIOSK_SCALE "$scale" $f
+    sudo systemctl restart snapstation-kiosk
+    msg "Anzeige wird mit den neuen Einstellungen neu gestartet."
+}
+
+printers() {
+    clear
+    echo "Suche angeschlossene USB-Drucker …"
+    sudo /usr/lib/snapstation-os/printer-setup
+    echo; lpstat -p -d 2>/dev/null || echo "Kein Drucker eingerichtet."
+    echo
+    echo "Feineinstellungen (Papier, Randlos …) in der CUPS-Oberfläche: http://localhost:631"
+    pause
+}
+
+while true; do
+    choice=$(whiptail --title "$TITLE  (v$(version))" --cancel-button "Kommandozeile" --menu \
+        "Strg+Alt+F7 = zurück zur Fotobox" 22 74 14 \
+        status   "Status anzeigen (Adresse, Drucker, Kamera)" \
+        wlan     "WLAN einrichten" \
+        hotspot  "Fotobox-WLAN (Hotspot) für Gäste an/aus" \
+        update   "Jetzt aktualisieren (System + SnapStation)" \
+        auto     "Automatische Updates an/aus" \
+        firmware "Firmware/BIOS aktualisieren" \
+        printer  "Drucker automatisch einrichten" \
+        display  "Anzeige: Drehen und Größe" \
+        kiosk    "Kiosk-Anzeige neu starten" \
+        logs     "Protokoll anzeigen" \
+        ssh      "Fernwartung (SSH) an/aus" \
+        passwd   "Wartungs-Passwort ändern" \
+        reboot   "Neu starten" \
+        poweroff "Ausschalten" \
+        3>&1 1>&2 2>&3) || { clear; echo "Menü wieder öffnen: snapstation-menu"; exit 0; }
+    case "$choice" in
+        status) status ;;
+        wlan) sudo nmtui ;;
+        hotspot) hotspot ;;
+        update) update_now ;;
+        auto) autoupdate ;;
+        firmware) firmware ;;
+        printer) printers ;;
+        display) display ;;
+        kiosk) sudo systemctl restart snapstation-kiosk && msg "Anzeige wird neu gestartet." ;;
+        logs) sudo journalctl -u snapstation -u snapstation-kiosk -u snapstation-update -n 300 --no-pager | less +G ;;
+        ssh) ssh_toggle ;;
+        passwd) clear; passwd; pause ;;
+        reboot) ask "Jetzt neu starten?" && sudo systemctl reboot ;;
+        poweroff) ask "Jetzt ausschalten?" && sudo systemctl poweroff ;;
+    esac
+done

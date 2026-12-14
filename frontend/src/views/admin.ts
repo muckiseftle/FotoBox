@@ -84,6 +84,28 @@ export async function renderAdmin(app: HTMLElement): Promise<void> {
   }
 }
 
+/**
+ * On the SnapStation OS the system installs the update and restarts the
+ * service. Wait until the server answers with a different version
+ * (max. ~5 minutes), tolerating the restart gap.
+ */
+async function waitForVersion(oldVersion: string): Promise<void> {
+  const deadline = Date.now() + 5 * 60_000;
+  while (Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 3000));
+    try {
+      const res = await fetch('/api/health', { cache: 'no-store' });
+      if (res.ok) {
+        const { version } = (await res.json()) as { version: string };
+        if (version !== oldVersion) return;
+      }
+    } catch {
+      /* server is restarting */
+    }
+  }
+  throw new Error('Das Update dauert ungewöhnlich lange. Bitte später erneut prüfen.');
+}
+
 /** A "Software update" card: check GitHub for a newer release and apply it. */
 function buildUpdateCard(currentVersion: string): HTMLElement {
   const msg = statusLine();
@@ -108,7 +130,14 @@ function buildUpdateCard(currentVersion: string): HTMLElement {
               msg.show('Lade & installiere Update … (einen Moment)');
               try {
                 const a = await api.updateApply();
-                msg.show(`Aktualisiert auf v${a.updated_to}. Bitte SnapStation neu starten.`, 'success');
+                if (a.managed) {
+                  msg.show(`Update auf v${r.latest} wird installiert – SnapStation startet gleich neu …`);
+                  await waitForVersion(r.current);
+                  msg.show('Update installiert. Seite wird neu geladen …', 'success');
+                  setTimeout(() => location.reload(), 1200);
+                } else {
+                  msg.show(`Aktualisiert auf v${a.updated_to}. Bitte SnapStation neu starten.`, 'success');
+                }
               } catch (e) {
                 msg.show(e instanceof Error ? e.message : 'Update fehlgeschlagen', 'error');
               }

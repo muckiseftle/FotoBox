@@ -39,6 +39,8 @@ am Kiosk-Bildschirm genauso wie vom Handy aus.
    | **Windows** | `SnapStation-Setup.exe` (oder portables `.zip`) | Installieren bzw. `snapstation.exe` doppelklicken |
    | **macOS** | `SnapStation-macos.dmg` | DMG öffnen → Doppelklick auf `Installieren.command` (siehe Hinweis unten) |
    | **Linux** | `install.sh` (Station) oder portables `.tar.gz` | `sudo bash install.sh` bzw. `./snapstation` |
+   | **Debian/Ubuntu** | `snapstation_<version>_amd64.deb` | `sudo apt install ./snapstation_….deb` (Dienst auf Port 80, Auto-Update) |
+   | **Eigenes Gerät (Kiosk-OS)** | `SnapStation-OS-<version>-amd64.iso` | auf USB-Stick schreiben, davon starten, „Installieren“ — siehe unten |
 
 2. **Starten.** SnapStation öffnet automatisch den Browser auf `http://localhost:8080`.
 3. **Ersteinrichtung:** Admin-Passwort, Event-Name und Sprache festlegen — fertig.
@@ -61,6 +63,16 @@ am Kiosk-Bildschirm genauso wie vom Handy aus.
 > **Safari → Einstellungen → Erweitert** → die Option „Vor dem Verbinden mit einer
 > Website über HTTP warnen" (bzw. „Nur HTTPS") **deaktivieren** — oder SnapStation
 > einfach in einem anderen Browser (Chrome, Firefox) unter `http://localhost:8080` öffnen.
+
+## 💻 SnapStation-OS (fertige Fotobox, z. B. Lenovo ThinkPad X13)
+
+Ein eigenes, auf **Debian 13** basierendes Betriebssystem: vom USB-Stick
+installieren (ohne Fragen, ca. 10 Minuten) – danach startet das Gerät direkt
+in die Fotobox im Vollbild. Alle Treiber für das ThinkPad X13 (Intel & AMD,
+WLAN, Audio, Grafik, Firmware-Updates) sind dabei; SnapStation, Sicherheits-
+und Treiber-Updates kommen automatisch. Wartungsmenü: **Strg + Alt + F2**.
+
+➡️ Anleitung und Details: **[os/README.md](os/README.md)**
 
 ## 📲 Als App installieren (PWA)
 

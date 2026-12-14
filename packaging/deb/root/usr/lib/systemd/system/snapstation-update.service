@@ -1,0 +1,11 @@
+[Unit]
+Description=SnapStation aktualisieren (GitHub-Release)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/sbin/snapstation-update --auto
+TimeoutStartSec=30min
+Nice=10
+IOSchedulingClass=idle

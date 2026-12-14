@@ -1,0 +1,25 @@
+#!/bin/bash
+# Richtet angeschlossene USB-Drucker (z. B. Fotodrucker von Canon, DNP,
+# Mitsubishi) automatisch in CUPS ein und macht den ersten zum Standard.
+# Drucker mit IPP-over-USB übernimmt ipp-usb/cups-browsed von selbst.
+set -u
+
+for _ in $(seq 30); do lpstat -r >/dev/null 2>&1 && break; sleep 1; done
+configured=$(lpstat -v 2>/dev/null || true)
+
+lpinfo --timeout 15 -l -v 2>/dev/null | awk '
+    /^Device: uri = / { uri = $4 }
+    /make-and-model = / { sub(/.*make-and-model = /, ""); if (uri ~ /^usb:\/\//) print uri "\t" $0 }
+' | while IFS=$'\t' read -r uri model; do
+    grep -qF "$uri" <<<"$configured" && continue
+    [ -n "$model" ] && [ "$model" != Unknown ] || continue
+    driver=$(lpinfo --make-and-model "$model" -m 2>/dev/null | awk '{print $1}' |
+        grep -m1 -E '^gutenprint.*/simple$|^gutenprint' ||
+        lpinfo --make-and-model "$model" -m 2>/dev/null | awk 'NR==1 {print $1}')
+    [ -n "$driver" ] || { echo "Kein Treiber für $model gefunden"; continue; }
+    name=$(printf '%s' "$model" | tr -c 'A-Za-z0-9_-' '_' | sed 's/_\+/_/g; s/^_//; s/_$//')
+    echo "Richte $model ein ($driver)"
+    lpadmin -p "$name" -E -v "$uri" -m "$driver" -o printer-error-policy=retry-job || continue
+    lpstat -d 2>/dev/null | grep -q ':' || lpadmin -d "$name"
+done
+exit 0

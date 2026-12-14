@@ -1,0 +1,82 @@
+#!/bin/bash
+# snapstation-update – installiert die neueste SnapStation-Version aus den
+# GitHub-Releases (Debian-Paket, per SHA-256 geprüft).
+#
+#   snapstation-update           jetzt prüfen und installieren
+#   snapstation-update --check   nur prüfen (Exit 10 = Update verfügbar)
+#   snapstation-update --auto    Timer-/Admin-Lauf: respektiert SNAP_AUTO_UPDATE,
+#                                außer das Update wurde in der Admin-Oberfläche
+#                                angefordert (Anforderungsdatei vorhanden)
+set -euo pipefail
+
+REPO="muckiseftle/FotoBox"
+API="https://api.github.com/repos/$REPO/releases/latest"
+CACHE=/var/cache/snapstation-update
+REQUEST=/var/lib/snapstation/update-request
+SUMS=SHA256SUMS-linux.txt
+
+SNAP_AUTO_UPDATE=1
+# shellcheck disable=SC1091
+[ -r /etc/default/snapstation ] && . /etc/default/snapstation
+
+log() { echo "snapstation-update: $*"; }
+die() { log "FEHLER: $*" >&2; exit 1; }
+
+[ "$(id -u)" = 0 ] || die "bitte mit sudo ausführen"
+
+mode="${1:-}"
+requested=0
+if [ -e "$REQUEST" ]; then
+    requested=1
+    rm -f "$REQUEST"
+fi
+if [ "$mode" = --auto ] && [ "$requested" = 0 ] && [ "${SNAP_AUTO_UPDATE}" != 1 ]; then
+    log "automatische Updates sind ausgeschaltet (/etc/default/snapstation)"
+    exit 0
+fi
+
+mkdir -p /run/lock
+exec 9>/run/lock/snapstation-update.lock
+flock -n 9 || { log "es läuft bereits ein Update"; exit 0; }
+
+json=$(curl -fsSL --retry 3 --max-time 30 \
+    -H 'Accept: application/vnd.github+json' "$API") ||
+    die "GitHub nicht erreichbar (Internetverbindung?)"
+tag=$(jq -r '.tag_name // empty' <<<"$json")
+[ -n "$tag" ] || die "kein Release gefunden"
+latest=${tag#v}
+installed=$(dpkg-query -W -f='${Version}' snapstation 2>/dev/null || echo 0)
+
+if dpkg --compare-versions "$latest" le "$installed"; then
+    log "SnapStation ist aktuell (v$installed)"
+    exit 0
+fi
+log "Update verfügbar: v$installed -> v$latest"
+[ "$mode" = --check ] && exit 10
+
+deb="snapstation_${latest}_amd64.deb"
+asset() { jq -r --arg n "$1" '.assets[] | select(.name == $n) | .browser_download_url' <<<"$json"; }
+url_deb=$(asset "$deb")
+url_sums=$(asset "$SUMS")
+[ -n "$url_deb" ] && [ -n "$url_sums" ] ||
+    die "Release $tag enthält (noch) kein $deb – später erneut versuchen"
+
+mkdir -p "$CACHE"
+cd "$CACHE"
+rm -f ./*.deb "$SUMS"
+curl -fsSL --retry 3 --max-time 600 -o "$deb" "$url_deb" || die "Download fehlgeschlagen"
+curl -fsSL --retry 3 --max-time 60 -o "$SUMS" "$url_sums" || die "Prüfsummen-Download fehlgeschlagen"
+grep -E "^[0-9a-f]{64}  $deb\$" "$SUMS" | sha256sum -c --status - ||
+    die "Prüfsumme stimmt nicht – Paket wird NICHT installiert"
+chmod 644 "$deb"
+
+log "installiere v$latest …"
+export DEBIAN_FRONTEND=noninteractive
+apt-get -o DPkg::Lock::Timeout=600 update -qq || log "Paketlisten konnten nicht aktualisiert werden"
+apt-get -o DPkg::Lock::Timeout=600 -o Dpkg::Options::=--force-confold \
+    install -y -q "$CACHE/$deb"
+rm -f "$CACHE/$deb"
+
+# Kiosk-Anzeige neu laden, damit sie die neue Oberfläche zeigt.
+systemctl try-restart snapstation-kiosk.service 2>/dev/null || true
+log "SnapStation v$latest installiert"

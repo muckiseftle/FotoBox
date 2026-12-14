@@ -1,0 +1,5 @@
+# Neuester Kernel und neueste Firmware aus trixie-backports (Hardware-
+# Unterstützung für aktuelle ThinkPads). Alles andere bleibt Debian stable.
+Package: linux-image-* linux-headers-* linux-kbuild-* linux-base firmware-* intel-microcode amd64-microcode
+Pin: release n=trixie-backports
+Pin-Priority: 990

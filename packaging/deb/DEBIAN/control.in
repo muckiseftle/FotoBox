@@ -1,0 +1,14 @@
+Package: snapstation
+Version: @VERSION@
+Architecture: amd64
+Maintainer: SnapStation <noreply@github.com>
+Installed-Size: @SIZE@
+Depends: libc6 (>= 2.39), libgcc-s1, libgphoto2-6t64 | libgphoto2-6, libssl3t64 | libssl3, cups-client, curl, jq, ca-certificates, systemd
+Recommends: cups, printer-driver-gutenprint, ipp-usb, avahi-daemon
+Section: graphics
+Priority: optional
+Homepage: https://github.com/muckiseftle/FotoBox
+Description: SnapStation – Fotobox mit Weboberfläche
+ Fotobox-Server mit Kiosk-Ansicht, Galerie, Collagen, Druck über CUPS und
+ Kamera-Unterstützung (DSLR über gPhoto2 oder Webcam). Läuft als
+ systemd-Dienst auf Port 80 und aktualisiert sich über GitHub-Releases.

@@ -1,0 +1,9 @@
+[Unit]
+Description=SnapStation-Update auf Anforderung aus der Admin-Oberfläche
+
+[Path]
+PathExists=/var/lib/snapstation/update-request
+Unit=snapstation-update.service
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,14 @@
+#!/bin/sh
+set -e
+if [ "$1" = configure ]; then
+    systemd-sysusers snapstation.conf >/dev/null 2>&1 || systemd-sysusers
+    mkdir -p /var/cache/snapstation-update
+    # In einem chroot (Image-Bau) nur aktivieren, nicht starten.
+    systemctl enable snapstation.service snapstation-update.path snapstation-update.timer >/dev/null 2>&1 || true
+    if [ -d /run/systemd/system ]; then
+        systemctl daemon-reload || true
+        systemctl restart snapstation.service || true
+        systemctl start snapstation-update.path snapstation-update.timer || true
+    fi
+fi
+exit 0

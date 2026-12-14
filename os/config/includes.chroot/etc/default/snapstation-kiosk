@@ -1,0 +1,16 @@
+# SnapStation-Kiosk-Anzeige. Nach Änderungen:
+#   sudo systemctl restart snapstation-kiosk
+# (oder im Wartungsmenü "Kiosk-Anzeige neu starten")
+
+# Startseite
+KIOSK_URL=http://localhost/
+
+# Bildschirm drehen: normal, 90, 180, 270
+KIOSK_ROTATE=normal
+
+# Bildschirmausgang (z. B. HDMI-A-1, eDP-1). Leer = automatisch:
+# ein externer Monitor hat Vorrang vor dem Laptop-Display.
+KIOSK_OUTPUT=
+
+# Zoomfaktor der Oberfläche (z. B. 1.25 für größere Schrift)
+KIOSK_SCALE=1

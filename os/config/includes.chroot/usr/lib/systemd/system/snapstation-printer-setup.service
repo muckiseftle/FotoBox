@@ -1,0 +1,11 @@
+[Unit]
+Description=SnapStation: USB-Drucker automatisch einrichten
+After=cups.service
+Wants=cups.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/snapstation-os/printer-setup
+
+[Install]
+WantedBy=multi-user.target

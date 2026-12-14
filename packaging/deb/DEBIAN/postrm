@@ -1,0 +1,8 @@
+#!/bin/sh
+set -e
+if [ "$1" = remove ] || [ "$1" = purge ]; then
+    systemctl disable snapstation.service snapstation-update.path snapstation-update.timer >/dev/null 2>&1 || true
+    [ -d /run/systemd/system ] && systemctl daemon-reload || true
+fi
+# Fotos und Einstellungen in /var/lib/snapstation bleiben bewusst erhalten.
+exit 0

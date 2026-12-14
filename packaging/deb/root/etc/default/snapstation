@@ -1,0 +1,14 @@
+# SnapStation – lokale Einstellungen.
+# Diese Datei wird bei Updates nicht überschrieben. Nach Änderungen:
+#   sudo systemctl restart snapstation
+#
+# Adresse/Port des Webservers (Standard: alle Netzwerke, Port 80)
+#SNAP_BIND=0.0.0.0:80
+#
+# Kamera fest vorgeben (Standard: automatisch erkennen)
+#SNAP_CAMERA=gphoto
+#SNAP_CAMERA=webcam
+#
+# Automatische Updates von SnapStation (nachts aus den GitHub-Releases).
+# 1 = an, 0 = aus. "Jetzt aktualisieren" in der Admin-Oberfläche geht immer.
+SNAP_AUTO_UPDATE=1

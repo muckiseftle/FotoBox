@@ -226,9 +226,10 @@ export const api = {
       update_available: boolean;
       release_url: string;
       can_self_update: boolean;
+      managed?: boolean;
     }>('/api/update/check'),
   updateApply: () =>
-    request<{ ok: boolean; updated_to: string; restart_required: boolean }>('/api/update/apply', {
+    request<{ ok: boolean; updated_to: string | null; restart_required: boolean; managed?: boolean }>('/api/update/apply', {
       method: 'POST',
     }),
 

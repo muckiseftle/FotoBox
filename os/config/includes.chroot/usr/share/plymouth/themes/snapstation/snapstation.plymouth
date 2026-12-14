@@ -1,0 +1,24 @@
+[Plymouth Theme]
+Name=SnapStation
+Description=SnapStation Startbildschirm
+ModuleName=two-step
+
+[two-step]
+Font=DejaVu Sans Bold 15
+TitleFont=DejaVu Sans Mono Bold 30
+ImageDir=/usr/share/plymouth/themes/snapstation
+DialogHorizontalAlignment=.5
+DialogVerticalAlignment=.382
+TitleHorizontalAlignment=.5
+TitleVerticalAlignment=.382
+HorizontalAlignment=.5
+VerticalAlignment=.75
+WatermarkHorizontalAlignment=.5
+WatermarkVerticalAlignment=.45
+Transition=none
+TransitionDuration=0.0
+BackgroundStartColor=0x0b0f17
+BackgroundEndColor=0x0b0f17
+ProgressBarBackgroundColor=0x0b0f17
+ProgressBarForegroundColor=0x0b0f17
+MessageBelowAnimation=true

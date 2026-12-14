@@ -1,0 +1,10 @@
+#!/bin/sh
+# Wartet (max. 60 s), bis der SnapStation-Server antwortet, damit die
+# Kiosk-Anzeige nicht mit einer Fehlerseite startet.
+i=0
+while [ $i -lt 60 ]; do
+    curl -fs -o /dev/null --max-time 2 http://localhost/api/health && exit 0
+    sleep 1
+    i=$((i + 1))
+done
+exit 0

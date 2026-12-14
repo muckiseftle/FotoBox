@@ -5,6 +5,11 @@
 //! binary in place (a restart then runs the new version). Works where the
 //! binary is user-writable (per-user install / portable). macOS uses a .dmg,
 //! which is not auto-applied — there we point the user to the download.
+//!
+//! On the SnapStation OS the binary is owned by the Debian package and not
+//! writable by the service. There `SNAP_UPDATE_REQUEST` names a file that
+//! `apply` creates instead; a systemd path unit picks it up and installs the
+//! new `.deb` as root (`snapstation-update`), then restarts the service.
 
 use crate::auth::AdminAuth;
 use crate::error::ApiError;
@@ -19,6 +24,13 @@ const REPO: &str = "FotoBox";
 /// path can be exercised locally (pretend to be an older build).
 fn current_version() -> String {
     std::env::var("SNAP_FAKE_VERSION").unwrap_or_else(|_| snap_core::VERSION.to_string())
+}
+
+/// Request file for OS-managed updates (see module docs), if configured.
+fn managed_request_file() -> Option<std::path::PathBuf> {
+    std::env::var_os("SNAP_UPDATE_REQUEST")
+        .filter(|p| !p.is_empty())
+        .map(Into::into)
 }
 
 #[cfg(target_os = "windows")]
@@ -68,7 +80,9 @@ pub async fn check(_admin: AdminAuth) -> Result<Json<Value>, ApiError> {
         "latest": latest,
         "update_available": update_available,
         "release_url": format!("https://github.com/{OWNER}/{REPO}/releases/latest"),
-        "can_self_update": !UPD_TARGET.is_empty() && cfg!(not(target_os = "macos")),
+        "can_self_update": managed_request_file().is_some()
+            || (!UPD_TARGET.is_empty() && cfg!(not(target_os = "macos"))),
+        "managed": managed_request_file().is_some(),
     })))
 }
 
@@ -87,6 +101,22 @@ fn fetch_latest() -> Result<String, String> {
 }
 
 pub async fn apply(_admin: AdminAuth) -> Result<Json<Value>, ApiError> {
+    if let Some(path) = managed_request_file() {
+        std::fs::write(&path, current_version()).map_err(|e| {
+            tracing::error!("update: cannot write request {}: {e}", path.display());
+            ApiError::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("Update konnte nicht angestoßen werden: {e}"),
+            )
+        })?;
+        tracing::info!("update: requested via {}", path.display());
+        return Ok(Json(json!({
+            "ok": true,
+            "managed": true,
+            "updated_to": null,
+            "restart_required": false,
+        })));
+    }
     #[cfg(target_os = "macos")]
     {
         return Err(ApiError::new(

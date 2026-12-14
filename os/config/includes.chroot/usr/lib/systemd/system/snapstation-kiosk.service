@@ -1,0 +1,29 @@
+[Unit]
+Description=SnapStation Kiosk-Anzeige (Vollbild-Browser)
+After=snapstation.service systemd-user-sessions.service plymouth-quit-wait.service
+Wants=snapstation.service
+Conflicts=getty@tty7.service
+
+[Service]
+Type=simple
+User=kiosk
+PAMName=snapstation-kiosk
+TTYPath=/dev/tty7
+TTYReset=yes
+TTYVHangup=yes
+TTYVTDisallocate=yes
+StandardInput=tty-fail
+StandardOutput=journal
+StandardError=journal
+UtmpIdentifier=tty7
+UtmpMode=user
+Environment=XDG_SESSION_TYPE=wayland
+Environment=XKB_DEFAULT_LAYOUT=de
+EnvironmentFile=-/etc/default/snapstation-kiosk
+ExecStartPre=/usr/lib/snapstation-os/wait-for-server
+ExecStart=/usr/bin/cage -d -s -m last -- /usr/lib/snapstation-os/kiosk-session
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=graphical.target

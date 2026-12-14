@@ -1,6 +1,7 @@
 name: Release
 
-# Builds easy-to-run packages for Windows, macOS and Linux and attaches them to
+# Builds easy-to-run packages for Windows, macOS, Linux (incl. .deb and the
+# bootable SnapStation OS ISO) and attaches them to
 # a GitHub Release whenever a version tag (v*) is pushed.
 #
 # NOTE: this workflow runs only on GitHub's CI runners (it cannot be validated
@@ -204,6 +205,14 @@ jobs:
           cp packaging/snapstation.desktop stage/SnapStation/snapstation.desktop
           cp branding/icon.png stage/SnapStation/snapstation.png
           tar -C stage -czf dist/SnapStation-linux-x86_64.tar.gz SnapStation
+          # Debian-Paket (Grundlage des SnapStation-OS und seines Auto-Updates)
+          packaging/deb/build-deb.sh target/release/snapstation dist
+      - name: Keep .deb for the OS image
+        if: matrix.os == 'ubuntu-latest'
+        uses: actions/upload-artifact@v4
+        with:
+          name: snapstation-deb
+          path: dist/snapstation_*_amd64.deb
 
       # SHA-256 checksums so users can verify downloads (no code signing).
       # NOTE: the checksum filename must NOT contain the self-updater's target
@@ -237,3 +246,42 @@ jobs:
           tag_name: ${{ steps.tag.outputs.tag }}
           target_commitish: ${{ github.sha }}
           files: dist/*
+
+  # Bootable SnapStation OS (Debian 13 + kiosk) as ISO, built with live-build
+  # from the .deb above. Runs after the release exists and adds the image.
+  os-image:
+    needs: package
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Free disk space
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+      - uses: actions/download-artifact@v4
+        with:
+          name: snapstation-deb
+          path: deb
+      - name: Build ISO
+        run: os/build.sh deb/snapstation_*_amd64.deb
+      - name: Checksums
+        run: |
+          cd os/out
+          sha256sum SnapStation-OS-*.iso > SHA256SUMS-os.txt
+          ls -la
+      - name: Determine release tag
+        id: tag
+        run: echo "tag=v$(sed -n 's/^version *= *"\(.*\)"/\1/p' Cargo.toml | head -1)" >> "$GITHUB_OUTPUT"
+      - name: Upload to release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.tag.outputs.tag }}
+          target_commitish: ${{ github.sha }}
+          files: |
+            os/out/SnapStation-OS-*.iso
+            os/out/SHA256SUMS-os.txt
+      - name: Keep build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: os-build-log
+          path: os/out/snapstation-os-build.log
+          if-no-files-found: ignore
