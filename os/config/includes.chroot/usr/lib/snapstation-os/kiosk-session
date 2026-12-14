@@ -9,6 +9,9 @@ if [ -n "${KIOSK_OUTPUT:-}" ] || [ "$KIOSK_ROTATE" != normal ]; then
     [ -n "$out" ] && wlr-randr --output "$out" --on --transform "$KIOSK_ROTATE" || true
 fi
 
+# Warten, bis der SnapStation-Server antwortet (sonst Fehlerseite).
+/usr/lib/snapstation-os/wait-for-server
+
 # Nach einem Stromausfall keine "Wiederherstellen?"-Leiste anzeigen.
 prefs="$HOME/.config/chromium/Default/Preferences"
 if [ -f "$prefs" ]; then

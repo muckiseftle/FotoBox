@@ -3,6 +3,15 @@
 Rust-Backend (`crates/`, `snap-bin/`) + Vanilla-TypeScript-PWA mit Tailwind v4 (`frontend/`).
 Das Frontend wird nach `crates/snap-web/assets` gebaut und per `rust-embed` eingebettet.
 
+## SnapStation-OS und Pakete
+
+- `packaging/deb/` baut `snapstation_<version>_amd64.deb` (systemd-Dienst, `snapstation-update`
+  mit Timer + Pfad-Unit). Release-Assets: `.deb` steht in `SHA256SUMS-linux.txt`.
+- `os/` ist eine live-build-Konfiguration (Debian 13) für das Kiosk-ISO, gebaut mit `os/build.sh`
+  (Docker, privilegiert). Wartungskonto heißt `wartung` (`admin` ist im Debian-Installer reserviert).
+- Läuft der Server mit `SNAP_UPDATE_REQUEST`, installiert nicht die App sich selbst, sondern das
+  System (`/api/update/apply` legt nur die Anforderungsdatei an).
+
 ## Skills
 
 Projekt-Skills liegen in `.agents/skills/` (für Claude Code verlinkt nach `.claude/skills/`),

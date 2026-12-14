@@ -34,8 +34,8 @@ die Fotobox. Beim ersten Start führt SnapStation durch die Einrichtung
 |-----|-----|
 | Fotobox (Kiosk) | startet automatisch, Vollbild |
 | Admin-Oberfläche | im Kiosk über das Zahnrad, oder von Handy/Laptop: `http://snapstation.local/admin` |
-| **Wartungsmenü** | **Strg + Alt + F2**, anmelden als `admin`, Passwort `snapstation` (muss beim ersten Mal geändert werden) |
-| Zurück zur Fotobox | **Strg + Alt + F7** |
+| **Wartungsmenü** | **Strg + Alt + F2**, anmelden als `wartung`, Passwort `snapstation` (muss beim ersten Mal geändert werden) |
+| Zurück zur Fotobox | **Strg + Alt + F1** |
 | Ausschalten | Einschaltknopf kurz drücken (fährt sauber herunter) |
 
 Das Wartungsmenü bietet: Status (Adresse, Drucker, Kamera), **WLAN

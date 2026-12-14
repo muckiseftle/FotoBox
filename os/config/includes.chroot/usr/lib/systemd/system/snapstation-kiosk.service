@@ -1,26 +1,33 @@
 [Unit]
 Description=SnapStation Kiosk-Anzeige (Vollbild-Browser)
-After=snapstation.service systemd-user-sessions.service plymouth-quit-wait.service
+# Wie das cage-Beispiel: auf tty1 starten (dort ist die Sitzung von Anfang an
+# aktiv), wenn Plymouth sich verabschiedet. Wartung: Strg+Alt+F2.
+After=systemd-user-sessions.service plymouth-quit-wait.service snapstation.service
 Wants=snapstation.service
-Conflicts=getty@tty7.service
+Wants=dbus.socket systemd-logind.service
+After=dbus.socket systemd-logind.service
+Conflicts=getty@tty1.service
+After=getty@tty1.service
+Before=graphical.target
+ConditionPathExists=/dev/tty0
 
 [Service]
 Type=simple
 User=kiosk
 PAMName=snapstation-kiosk
-TTYPath=/dev/tty7
+TTYPath=/dev/tty1
 TTYReset=yes
 TTYVHangup=yes
 TTYVTDisallocate=yes
 StandardInput=tty-fail
 StandardOutput=journal
 StandardError=journal
-UtmpIdentifier=tty7
+UtmpIdentifier=tty1
 UtmpMode=user
 Environment=XDG_SESSION_TYPE=wayland
 Environment=XKB_DEFAULT_LAYOUT=de
+Environment=LANG=de_DE.UTF-8
 EnvironmentFile=-/etc/default/snapstation-kiosk
-ExecStartPre=/usr/lib/snapstation-os/wait-for-server
 ExecStart=/usr/bin/cage -d -s -m last -- /usr/lib/snapstation-os/kiosk-session
 Restart=always
 RestartSec=3
