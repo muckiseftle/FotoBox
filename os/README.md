@@ -39,10 +39,38 @@ die Fotobox. Beim ersten Start führt SnapStation durch die Einrichtung
 | Ausschalten | Einschaltknopf kurz drücken (fährt sauber herunter) |
 
 Das Wartungsmenü bietet: Status (Adresse, Drucker, Kamera), **WLAN
-einrichten**, **Fotobox-Hotspot** für Gäste, **Jetzt aktualisieren**,
+einrichten**, **Gäste-WLAN** an/aus, **Jetzt aktualisieren**,
 automatische Updates an/aus, **Firmware-/BIOS-Updates**, Drucker automatisch
 einrichten, Anzeige drehen/vergrößern, Protokolle, Fernwartung per SSH,
 Neustart/Ausschalten.
+
+## Fotos aufs Handy: Gäste-WLAN
+
+Admin → **Teilen** → **Gäste-WLAN** einschalten. Die Fotobox öffnet dann ein
+eigenes WLAN (Standardname `SnapStation-Fotos`, zufälliges Passwort) – kein
+Internet und kein Router nötig.
+
+1. Nach der Aufnahme zeigt der Kiosk **einen** QR-Code.
+2. Der Gast hält die Handy-Kamera darauf und tippt „Verbinden“.
+3. Das Handy öffnet von selbst die Foto-Seite mit **seinem** Foto
+   (Speichern/Teilen, darunter alle Fotos der Feier, wenn die Galerie an ist).
+   Der Kiosk zeigt „✓ Handy verbunden“; erst dann erscheint klein ein zweiter
+   Code als Notlösung, falls sich auf dem Handy nichts geöffnet hat.
+
+So funktioniert es: Im Gäste-WLAN zeigt jede Namensauflösung auf die Fotobox
+(10.42.0.1). Der Verbindungstest von iPhone/Android landet deshalb bei der
+Fotobox, die mit ihrer Foto-Seite antwortet – das Handy öffnet sie wie die
+Anmeldeseite eines Hotel-WLANs. Das Handy, das sich verbindet, während ein
+Foto auf dem Bildschirm steht, bekommt genau dieses Foto zugeordnet (bei
+Gruppenfotos alle Handys). Wer schon verbunden ist und die Seite offen hat,
+bekommt bei jedem neuen Foto den Hinweis „Neues Foto – ist es deins?“.
+
+Hinweise:
+- Das Handy behält seine mobilen Daten; das Gäste-WLAN meldet „kein Internet“.
+- Solange das Gäste-WLAN an ist, kann sich die Fotobox nicht selbst mit einem
+  WLAN verbinden (ein Adapter). Für Updates LAN-Kabel oder USB-Tethering nutzen.
+- Technik: `snapstation-hotspot` (NetworkManager, Status mit
+  `snapstation-hotspot status`), ausgelöst von `snapstation-hotspot.path`.
 
 ## Automatische Updates
 
@@ -90,6 +118,7 @@ wird Standarddrucker. Feineinstellungen: im Wartungsmenü bzw.
 | `/etc/default/snapstation` | Port, Kamera, Auto-Update |
 | `/etc/default/snapstation-kiosk` | Startseite, Drehung, Ausgang, Zoom |
 | `/var/lib/snapstation/` | Fotos, Datenbank, Einstellungen (bleiben bei Updates erhalten) |
+| `/var/lib/snapstation/hotspot.json` | Gäste-WLAN (wird von der Admin-Oberfläche geschrieben) |
 
 ## Selbst bauen
 

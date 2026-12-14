@@ -1,5 +1,5 @@
-import { api, type EmailSettings, type NetworkInfo } from '../api';
-import { h, clear, cls, adminPage, statusLine } from '../ui';
+import { api, type EmailSettings, type HotspotSettings, type NetworkInfo } from '../api';
+import { h, clear, cls, adminPage, statusLine, busy, icon } from '../ui';
 
 function field(label: string, input: HTMLElement): HTMLElement {
   return h(
@@ -10,12 +10,138 @@ function field(label: string, input: HTMLElement): HTMLElement {
   );
 }
 
+/** Guest WiFi: the booth's own network + WiFi QR code + captive portal. */
+function hotspotCard(hs: HotspotSettings): HTMLElement {
+  const enabled = h('input', { type: 'checkbox', class: 'w-5 h-5 accent-brand' }) as HTMLInputElement;
+  enabled.checked = hs.enabled;
+  const ssid = h('input', {
+    type: 'text',
+    value: hs.ssid,
+    maxlength: 32,
+    autocomplete: 'off',
+    spellcheck: 'false',
+    class: cls.input,
+  }) as HTMLInputElement;
+  const pass = h('input', {
+    type: 'text',
+    value: hs.password,
+    maxlength: 63,
+    autocomplete: 'off',
+    spellcheck: 'false',
+    placeholder: 'leer = offenes WLAN ohne Passwort',
+    class: cls.input + ' font-mono',
+  }) as HTMLInputElement;
+  const state = statusLine('p');
+  const qrBox = h('div', { class: 'hidden flex items-center gap-4' });
+  let poll: number | undefined;
+
+  const showState = (s: HotspotSettings) => {
+    qrBox.classList.add('hidden');
+    switch (s.state) {
+      case 'off':
+        state.show('Aus');
+        break;
+      case 'manual':
+        state.show('Der Kiosk zeigt nach jeder Aufnahme den WLAN-QR-Code.', 'success');
+        break;
+      case 'pending':
+        state.show('WLAN wird eingerichtet …');
+        break;
+      case 'active':
+        state.show(`Aktiv – Gäste erreichen die Fotobox unter http://${s.host}/`, 'success');
+        break;
+      case 'error':
+        state.show(s.message || 'Das WLAN konnte nicht gestartet werden.', 'error');
+        break;
+    }
+    if (s.state === 'active' || s.state === 'manual') {
+      qrBox.replaceChildren(
+        h('img', {
+          class: 'w-28 h-28 rounded-lg bg-white p-1',
+          src: api.hotspotQrUrl(String(Date.now())),
+          alt: `WLAN-QR-Code für ${s.ssid}`,
+        }),
+        h('p', { class: cls.muted + ' max-w-xs text-pretty' }, 'So sieht der QR-Code im Kiosk aus. Zum Testen mit der Handy-Kamera scannen.'),
+      );
+      qrBox.classList.remove('hidden');
+    }
+  };
+
+  // On the OS the helper needs a few seconds (up to ~45 s) to bring the
+  // access point up; follow its status until it settles.
+  const follow = () => {
+    clearTimeout(poll);
+    let tries = 0;
+    const tick = async () => {
+      if (!qrBox.isConnected) return;
+      try {
+        const s = await api.getHotspotSettings();
+        showState(s);
+        if (s.state === 'pending' && ++tries < 40) poll = window.setTimeout(tick, 2000);
+        else if (s.state === 'pending') state.show('Keine Rückmeldung vom System. Bitte die Fotobox neu starten.', 'warning');
+      } catch {
+        /* keep the last state */
+      }
+    };
+    poll = window.setTimeout(tick, 1500);
+  };
+
+  const save = h(
+    'button',
+    {
+      class: cls.button,
+      onclick: () =>
+        busy(save, async () => {
+          try {
+            await api.setHotspot({ enabled: enabled.checked, ssid: ssid.value.trim(), password: pass.value });
+            const s = await api.getHotspotSettings();
+            showState(s);
+            if (s.state === 'pending') follow();
+          } catch (e) {
+            state.show(e instanceof Error ? e.message : 'Fehler', 'error');
+          }
+        }),
+    },
+    'Speichern',
+  ) as HTMLButtonElement;
+
+  showState(hs);
+  if (hs.state === 'pending') follow();
+
+  return h(
+    'div',
+    { class: cls.card + ' mb-6 space-y-3' },
+    h('h2', { class: 'flex items-center gap-2 font-semibold' }, icon('wifi', 18), 'Gäste-WLAN'),
+    h(
+      'p',
+      { class: cls.muted + ' text-pretty' },
+      hs.managed
+        ? 'Die Fotobox öffnet ein eigenes WLAN. Gäste scannen nach der Aufnahme einen QR-Code, ihr Handy verbindet sich und zeigt das Foto sofort an – ohne Internet und ohne App.'
+        : 'Trage das WLAN ein, in dem die Fotobox läuft (z. B. ein Reise-Router). Der Kiosk zeigt dann zusätzlich einen QR-Code zum Verbinden. Dass sich das Foto nach dem Verbinden von selbst öffnet, gibt es nur mit SnapStation-OS.',
+    ),
+    hs.managed
+      ? h(
+          'p',
+          { class: 'flex gap-2 text-sm text-amber-300 text-pretty' },
+          icon('alert', 16, 'mt-0.5'),
+          'Solange das Gäste-WLAN an ist, kann sich die Fotobox nicht selbst mit einem WLAN verbinden. Für Internet und Updates ein LAN-Kabel oder USB-Tethering verwenden. Wer diese Seite über WLAN geöffnet hat, verliert beim Speichern kurz die Verbindung.',
+        )
+      : '',
+    h('label', { class: 'flex items-center gap-3 min-h-11' }, enabled, hs.managed ? 'Gäste-WLAN einschalten' : 'WLAN-QR-Code im Kiosk anzeigen'),
+    field('WLAN-Name', ssid),
+    field('Passwort', pass),
+    h('div', { class: 'flex flex-wrap items-center gap-3' }, save, state),
+    qrBox,
+  );
+}
+
 export async function renderShare(app: HTMLElement): Promise<void> {
   clear(app);
   let email: EmailSettings;
   let net: NetworkInfo;
+  let hs: HotspotSettings;
   try {
-    [email, net] = await Promise.all([api.getEmailSettings(), api.getNetwork()]);
+    [email, net, hs] = await Promise.all([api.getEmailSettings(), api.getNetwork(), api.getHotspotSettings()]);
   } catch (e) {
     app.append(adminPage('share', h('p', { class: 'text-red-400' }, String(e))));
     return;
@@ -88,6 +214,7 @@ export async function renderShare(app: HTMLElement): Promise<void> {
     adminPage(
       'share',
       h('h1', { class: 'text-xl font-bold mb-4' }, 'Teilen'),
+      hotspotCard(hs),
       h(
         'div',
         { class: cls.card + ' mb-6 space-y-3' },

@@ -23,7 +23,8 @@ fi
 
 # Dienste
 systemctl set-default graphical.target
-systemctl enable snapstation.service snapstation-update.path snapstation-update.timer
+systemctl enable snapstation.service snapstation-update.path snapstation-update.timer \
+    snapstation-hotspot.path snapstation-hotspot.service
 systemctl enable snapstation-kiosk.service snapstation-printer-setup.service snapstation-ssh-keygen.service
 systemctl enable NetworkManager.service avahi-daemon.service cups.service
 systemctl disable ssh.service >/dev/null 2>&1 || true

@@ -167,5 +167,6 @@ pub async fn compose(
     }
 
     crate::print::maybe_autoprint(&st, &photo).await;
+    crate::hotspot::photo_taken(&photo.token);
     Ok(Json(photo))
 }

@@ -10,6 +10,7 @@ mod chroma;
 mod collage;
 mod comfort;
 mod error;
+mod hotspot;
 mod kiosk;
 mod network;
 mod print;
@@ -112,6 +113,13 @@ pub fn router(state: AppState) -> Router {
             axum::routing::delete(chroma::delete_background),
         )
         .route("/qr", get(share::qr))
+        .route(
+            "/hotspot",
+            get(hotspot::get_hotspot).post(hotspot::set_hotspot),
+        )
+        .route("/hotspot/settings", get(hotspot::get_settings))
+        .route("/hotspot/qr", get(hotspot::qr))
+        .route("/hotspot/pairing", get(hotspot::pairing_status))
         .route("/share/email", post(share::share_email))
         .route(
             "/email/settings",
@@ -139,8 +147,17 @@ pub fn router(state: AppState) -> Router {
         .route("/branding/logo", get(branding::logo_file))
         .route("/branding/kiosk-bg", get(branding::kiosk_bg_file))
         .route("/d/{token}", get(share::download_page))
-        .with_state(state)
+        .route("/portal", get(hotspot::portal_page))
+        .route("/portal/latest", get(hotspot::portal_latest))
+        .route("/portal/claim", post(hotspot::portal_claim))
+        .route("/portal/download/{token}", get(hotspot::portal_download))
+        .with_state(state.clone())
         .fallback(assets::static_handler)
+        // Guest-WiFi captive portal: phones' connectivity checks → /portal.
+        .layer(axum::middleware::from_fn_with_state(
+            state,
+            hotspot::captive_portal,
+        ))
         .layer(axum::middleware::from_fn(security_headers))
         .layer(CompressionLayer::new())
         .layer(TraceLayer::new_for_http())

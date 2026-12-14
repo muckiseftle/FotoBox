@@ -75,6 +75,14 @@ pub mod keys {
     /// Host/IP used to build QR/download links (empty = use the kiosk's own host).
     pub const PUBLIC_HOST: &str = "public_host";
 
+    // Guest WiFi (hotspot + captive portal).
+    /// `"true"` when the guest WiFi is switched on.
+    pub const HOTSPOT_ENABLED: &str = "hotspot_enabled";
+    /// Network name (SSID) of the guest WiFi.
+    pub const HOTSPOT_SSID: &str = "hotspot_ssid";
+    /// WPA2 password of the guest WiFi (empty = open network).
+    pub const HOTSPOT_PASSWORD: &str = "hotspot_password";
+
     // Collage / multi-shot.
     /// Allow guests to take a multi-shot collage.
     pub const COLLAGE_ENABLED: &str = "collage_enabled";

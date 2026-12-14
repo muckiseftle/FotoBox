@@ -49,7 +49,7 @@ pub async fn qr(
         .into_response())
 }
 
-fn render_qr(data: &str, logo: Option<Vec<u8>>) -> Result<Vec<u8>, ApiError> {
+pub(crate) fn render_qr(data: &str, logo: Option<Vec<u8>>) -> Result<Vec<u8>, ApiError> {
     use qrcode::{EcLevel, QrCode};
     // Higher error correction when a logo covers part of the code.
     let ec = if logo.is_some() {
@@ -108,7 +108,7 @@ pub async fn download_page(
     Ok(Html(render_download_html(&token, &event, email_enabled, &lang)).into_response())
 }
 
-fn html_escape(s: &str) -> String {
+pub(crate) fn html_escape(s: &str) -> String {
     s.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")

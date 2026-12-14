@@ -72,6 +72,10 @@ in die Fotobox im Vollbild. Alle Treiber für das ThinkPad X13 (Intel & AMD,
 WLAN, Audio, Grafik, Firmware-Updates) sind dabei; SnapStation, Sicherheits-
 und Treiber-Updates kommen automatisch. Wartungsmenü: **Strg + Alt + F2**.
 
+**Fotos aufs Handy mit einem QR-Code:** Das Gäste-WLAN der Fotobox braucht
+weder Internet noch App – scannen, „Verbinden“ tippen, und das eigene Foto
+öffnet sich von selbst auf dem Handy.
+
 ➡️ Anleitung und Details: **[os/README.md](os/README.md)**
 
 ## 📲 Als App installieren (PWA)

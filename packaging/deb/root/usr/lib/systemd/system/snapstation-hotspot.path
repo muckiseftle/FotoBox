@@ -1,0 +1,9 @@
+[Unit]
+Description=SnapStation Gäste-WLAN: Änderungen aus der Admin-Oberfläche übernehmen
+
+[Path]
+PathChanged=/var/lib/snapstation/hotspot.json
+Unit=snapstation-hotspot.service
+
+[Install]
+WantedBy=multi-user.target

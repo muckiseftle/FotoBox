@@ -29,7 +29,7 @@ export default defineConfig({
       },
       workbox: {
         navigateFallback: '/index.html',
-        navigateFallbackDenylist: [/^\/api/, /^\/p\//],
+        navigateFallbackDenylist: [/^\/api/, /^\/p\//, /^\/d\//, /^\/portal/],
         runtimeCaching: [
           {
             // Photos carry a private share token. Prefer the network and keep

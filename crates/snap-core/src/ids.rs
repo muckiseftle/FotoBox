@@ -20,6 +20,16 @@ pub fn new_token() -> String {
         .collect()
 }
 
+/// Generate a WiFi password that is easy to read off a screen: 10 characters
+/// without look-alikes (no 0/O, 1/l/I). Guests normally join via QR code.
+pub fn new_wifi_password() -> String {
+    const ALPHABET: &[u8] = b"abcdefghjkmnpqrstuvwxyz23456789";
+    let mut rng = rand::thread_rng();
+    (0..10)
+        .map(|_| ALPHABET[rng.gen_range(0..ALPHABET.len())] as char)
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

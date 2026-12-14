@@ -9,6 +9,9 @@ Das Frontend wird nach `crates/snap-web/assets` gebaut und per `rust-embed` eing
   mit Timer + Pfad-Unit). Release-Assets: `.deb` steht in `SHA256SUMS-linux.txt`.
 - `os/` ist eine live-build-Konfiguration (Debian 13) für das Kiosk-ISO, gebaut mit `os/build.sh`
   (Docker, privilegiert). Wartungskonto heißt `wartung` (`admin` ist im Debian-Installer reserviert).
+- Gäste-WLAN: `SNAP_HOTSPOT_CONFIG` → Server schreibt `hotspot.json`, Root-Helfer
+  `snapstation-hotspot` (Pfad-Unit) baut den NetworkManager-Hotspot (10.42.0.1, DNS zeigt alles
+  auf die Box). `hotspot.rs`: Captive-Portal-Weiterleitung, `/portal`, Handy↔Foto-Zuordnung.
 - Läuft der Server mit `SNAP_UPDATE_REQUEST`, installiert nicht die App sich selbst, sondern das
   System (`/api/update/apply` legt nur die Anforderungsdatei an).
 

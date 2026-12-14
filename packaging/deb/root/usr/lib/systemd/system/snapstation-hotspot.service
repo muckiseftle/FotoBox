@@ -1,0 +1,12 @@
+[Unit]
+Description=SnapStation Gäste-WLAN einrichten
+After=NetworkManager.service
+Wants=NetworkManager.service
+ConditionPathExists=/var/lib/snapstation/hotspot.json
+
+[Service]
+Type=oneshot
+ExecStart=/usr/sbin/snapstation-hotspot apply
+
+[Install]
+WantedBy=multi-user.target

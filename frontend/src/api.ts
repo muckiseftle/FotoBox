@@ -159,6 +159,23 @@ export interface CameraInfo {
   available: { index: number; name: string }[];
 }
 
+/** Guest WiFi state: off | manual (QR only) | pending | active | error. */
+export interface HotspotInfo {
+  enabled: boolean;
+  ssid: string;
+  secured: boolean;
+  /** The SnapStation OS creates the network itself (with captive portal). */
+  managed: boolean;
+  state: 'off' | 'manual' | 'pending' | 'active' | 'error';
+  message: string;
+  /** Address guests reach the booth at while the hotspot is active. */
+  host: string;
+}
+
+export interface HotspotSettings extends HotspotInfo {
+  password: string;
+}
+
 export interface NetworkInfo {
   ips: string[];
   selected: string;
@@ -334,6 +351,19 @@ export const api = {
   qrUrl: (token: string) => `/api/qr?data=${encodeURIComponent(publicBase() + '/d/' + token)}`,
   downloadPageUrl: (token: string) => `${publicBase()}/d/${token}`,
   getNetwork: () => request<NetworkInfo>('/api/network'),
+  getHotspot: () => request<HotspotInfo>('/api/hotspot'),
+  getHotspotSettings: () => request<HotspotSettings>('/api/hotspot/settings'),
+  setHotspot: (s: { enabled: boolean; ssid: string; password: string }) =>
+    request<{ ok: boolean }>('/api/hotspot', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(s),
+    }),
+  /** How many phones have picked up this photo via the guest WiFi. */
+  hotspotPairing: (token: string) =>
+    request<{ devices: number }>(`/api/hotspot/pairing?token=${encodeURIComponent(token)}`),
+  /** WiFi QR code; `v` busts the image cache after settings change. */
+  hotspotQrUrl: (v = '') => `/api/hotspot/qr${v ? `?v=${encodeURIComponent(v)}` : ''}`,
   setNetwork: (host: string) =>
     request<{ ok: boolean }>('/api/network', {
       method: 'POST',

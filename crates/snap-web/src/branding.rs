@@ -51,7 +51,7 @@ impl Default for Theme {
     }
 }
 
-async fn load_theme(st: &AppState) -> Result<Theme, ApiError> {
+pub(crate) async fn load_theme(st: &AppState) -> Result<Theme, ApiError> {
     Ok(match settings::get(&st.db, keys::THEME).await? {
         Some(s) => serde_json::from_str(&s).unwrap_or_default(),
         None => Theme::default(),

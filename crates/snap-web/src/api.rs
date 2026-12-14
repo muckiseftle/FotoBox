@@ -102,6 +102,7 @@ pub async fn capture(State(st): State<AppState>) -> Result<Json<Photo>, ApiError
     // Auto-print if enabled (best-effort; does not block the capture response
     // on a slow/faulty printer beyond the submit).
     crate::print::maybe_autoprint(&st, &photo).await;
+    crate::hotspot::photo_taken(&photo.token);
 
     Ok(Json(photo))
 }

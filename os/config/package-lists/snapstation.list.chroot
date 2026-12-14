@@ -43,6 +43,8 @@ libgphoto2-6t64
 
 # --- Netzwerk ---------------------------------------------------------------
 network-manager
+# Hotspot (NetworkManager "shared") braucht dnsmasq für DHCP und DNS
+dnsmasq-base
 wpasupplicant
 modemmanager
 avahi-daemon

@@ -1,5 +1,6 @@
 #!/bin/bash
 # SnapStation-OS – Wartungsmenü (Text-Konsole, Strg+Alt+F2)
+# shellcheck disable=SC1111
 set -u
 
 TITLE="SnapStation – Wartung"
@@ -31,6 +32,7 @@ Kernel $(uname -r)
 
 Server: $(state snapstation)  ·  Anzeige: $(state snapstation-kiosk)  ·  Fernwartung (SSH): $(state ssh)
 Automatische Updates: $([ "$(default_get SNAP_AUTO_UPDATE /etc/default/snapstation)" = 0 ] && echo aus || echo an)
+Gäste-WLAN: $(snapstation-hotspot status 2>/dev/null || echo unbekannt)
 
 Erreichbar unter:
   http://$(hostname).local/
@@ -70,23 +72,20 @@ firmware() {
 }
 
 hotspot() {
+    local st
+    st=$(snapstation-hotspot status 2>/dev/null)
     if nmcli -t -f NAME connection show --active 2>/dev/null | grep -qx SnapStation-Hotspot; then
-        if ask "Der Fotobox-Hotspot ist an.\n\nAusschalten?"; then
-            sudo nmcli connection down SnapStation-Hotspot >/dev/null
-            sudo nmcli connection modify SnapStation-Hotspot connection.autoconnect no
-            msg "Hotspot ausgeschaltet."
+        if ask "Das Gäste-WLAN ist an.\n$st\n\nAusschalten? (z. B. um die Fotobox mit einem anderen WLAN zu verbinden)"; then
+            sudo snapstation-hotspot off >/dev/null
+            msg "Gäste-WLAN ist aus.\n\nWieder einschalten: Admin-Oberfläche → Teilen → Gäste-WLAN → Speichern."
         fi
-        return
-    fi
-    local pw
-    pw=$(whiptail --title "$TITLE" --inputbox "Die Fotobox öffnet ein eigenes WLAN „SnapStation“. Gäste verbinden sich damit und öffnen http://10.42.0.1/ (Galerie, Teilen).\n\nHinweis: Gleichzeitig ist keine andere WLAN-Verbindung möglich.\n\nWLAN-Passwort (mind. 8 Zeichen):" 16 74 "fotobox1" 3>&1 1>&2 2>&3) || return
-    [ ${#pw} -ge 8 ] || { msg "Das Passwort braucht mindestens 8 Zeichen."; return; }
-    sudo nmcli connection delete SnapStation-Hotspot >/dev/null 2>&1
-    if sudo nmcli device wifi hotspot con-name SnapStation-Hotspot ssid SnapStation password "$pw" >/dev/null; then
-        sudo nmcli connection modify SnapStation-Hotspot connection.autoconnect yes connection.autoconnect-priority 100
-        msg "Hotspot ist an.\n\nWLAN:     SnapStation\nPasswort: $pw\nAdresse:  http://10.42.0.1/\n\nEr startet auch nach einem Neustart automatisch."
+    elif sudo jq -e '.enabled == true' /var/lib/snapstation/hotspot.json >/dev/null 2>&1; then
+        if ask "Das Gäste-WLAN ist eingeschaltet, läuft aber nicht.\n$st\n\nJetzt erneut starten?"; then
+            sudo snapstation-hotspot apply >/dev/null
+            msg "$(snapstation-hotspot status)"
+        fi
     else
-        msg "Hotspot konnte nicht gestartet werden (kein WLAN-Adapter?)."
+        msg "Das Gäste-WLAN ist aus.\n\nEinschalten in der Admin-Oberfläche unter „Teilen“ → „Gäste-WLAN“.\n\nGäste scannen dann am Ergebnis-Bildschirm einen WLAN-QR-Code, ihr Handy verbindet sich mit der Fotobox und zeigt das Foto sofort an – ganz ohne Internet."
     fi
 }
 
@@ -142,7 +141,7 @@ while true; do
         "Strg+Alt+F1 = zurück zur Fotobox" 22 74 14 \
         status   "Status anzeigen (Adresse, Drucker, Kamera)" \
         wlan     "WLAN einrichten" \
-        hotspot  "Fotobox-WLAN (Hotspot) für Gäste an/aus" \
+        hotspot  "Gäste-WLAN (Fotos aufs Handy ohne Internet)" \
         update   "Jetzt aktualisieren (System + SnapStation)" \
         auto     "Automatische Updates an/aus" \
         firmware "Firmware/BIOS aktualisieren" \
