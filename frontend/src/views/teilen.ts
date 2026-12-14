@@ -1,5 +1,5 @@
 import { api, type EmailSettings, type NetworkInfo } from '../api';
-import { h, clear, cls, adminPage } from '../ui';
+import { h, clear, cls, adminPage, statusLine } from '../ui';
 
 function field(label: string, input: HTMLElement): HTMLElement {
   return h(
@@ -29,7 +29,7 @@ export async function renderShare(app: HTMLElement): Promise<void> {
     ...net.ips.map((ip) => h('option', { value: ip }, ip)),
   ) as HTMLSelectElement;
   ipSel.value = net.selected || '';
-  const netMsg = h('span', { class: 'text-sm text-emerald-400 min-h-[1.25rem]' });
+  const netMsg = statusLine('span');
   const saveNet = h(
     'button',
     {
@@ -37,12 +37,10 @@ export async function renderShare(app: HTMLElement): Promise<void> {
       onclick: async () => {
         try {
           await api.setNetwork(ipSel.value);
-          netMsg.className = 'text-sm text-emerald-400 min-h-[1.25rem]';
-          netMsg.textContent = 'Gespeichert ✓';
-          setTimeout(() => (netMsg.textContent = ''), 2000);
+          netMsg.show('Gespeichert', 'success');
+          setTimeout(() => netMsg.show(''), 2500);
         } catch (e) {
-          netMsg.className = 'text-sm text-red-400 min-h-[1.25rem]';
-          netMsg.textContent = e instanceof Error ? e.message : 'Fehler';
+          netMsg.show(e instanceof Error ? e.message : 'Fehler', 'error');
         }
       },
     },
@@ -60,7 +58,7 @@ export async function renderShare(app: HTMLElement): Promise<void> {
     placeholder: email.has_password ? '•••••• (gespeichert — leer = beibehalten)' : 'Passwort',
     class: cls.input,
   }) as HTMLInputElement;
-  const emailMsg = h('span', { class: 'text-sm text-emerald-400 min-h-[1.25rem]' });
+  const emailMsg = statusLine('span');
   const saveEmail = h(
     'button',
     {
@@ -75,13 +73,11 @@ export async function renderShare(app: HTMLElement): Promise<void> {
             from: from.value,
             password: pass.value || undefined,
           });
-          emailMsg.className = 'text-sm text-emerald-400 min-h-[1.25rem]';
-          emailMsg.textContent = 'Gespeichert ✓';
+          emailMsg.show('Gespeichert', 'success');
           pass.value = '';
-          setTimeout(() => (emailMsg.textContent = ''), 2000);
+          setTimeout(() => emailMsg.show(''), 2500);
         } catch (e) {
-          emailMsg.className = 'text-sm text-red-400 min-h-[1.25rem]';
-          emailMsg.textContent = e instanceof Error ? e.message : 'Fehler';
+          emailMsg.show(e instanceof Error ? e.message : 'Fehler', 'error');
         }
       },
     },

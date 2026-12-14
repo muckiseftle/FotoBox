@@ -1,19 +1,91 @@
 @import "tailwindcss";
 
+/* ---------------------------------------------------------------------------
+ * Design tokens
+ * brand / bg are themeable at runtime (theme.ts). on-brand is computed from
+ * the brand colour so text on filled buttons always keeps its contrast.
+ * ------------------------------------------------------------------------- */
 @theme {
   --color-brand: #0ea5e9;
+  --color-on-brand: #020617;
   --color-ink: #e5e7eb;
   --color-bg: #0b0f17;
+
+  /* Motion: one ease-out curve (CSS stand-in for a spring without bounce). */
+  --ease-out-soft: cubic-bezier(0.2, 0, 0, 1);
+
+  --animate-enter: enter 300ms var(--ease-out-soft) both;
+  --animate-fade-in: fade-in 200ms var(--ease-out-soft) both;
+  --animate-dialog-in: dialog-in 350ms var(--ease-out-soft) both;
+  --animate-count-pop: count-pop 420ms var(--ease-out-soft) both;
+  --animate-flash: flash 500ms var(--ease-out-soft) both;
+  --animate-shimmer: shimmer 1.4s linear infinite;
+  --animate-spin-slow: spin 900ms linear infinite;
+
+  @keyframes enter {
+    from {
+      opacity: 0;
+      filter: blur(4px);
+      translate: 0 12px;
+    }
+  }
+  @keyframes fade-in {
+    from {
+      opacity: 0;
+    }
+  }
+  @keyframes dialog-in {
+    from {
+      opacity: 0;
+      scale: 0.98;
+    }
+  }
+  @keyframes count-pop {
+    from {
+      opacity: 0;
+      scale: 1.3;
+      filter: blur(8px);
+    }
+  }
+  @keyframes flash {
+    from {
+      opacity: 0.85;
+    }
+    to {
+      opacity: 0;
+    }
+  }
+  @keyframes shimmer {
+    from {
+      background-position: 150% 0;
+    }
+    to {
+      background-position: -50% 0;
+    }
+  }
 }
 
 :root {
   color-scheme: dark;
 }
 
+/* ---------------------------------------------------------------------------
+ * Mobile / PWA baseline (feels installed, not like a website in a browser)
+ * ------------------------------------------------------------------------- */
+html {
+  -webkit-tap-highlight-color: transparent; /* controls draw their own press state */
+  -webkit-text-size-adjust: 100%; /* no font inflation in landscape */
+  overscroll-behavior: none; /* app shell: no pull-to-refresh / rubber-band */
+}
+
 html,
-body,
-#app {
+body {
   height: 100%;
+}
+
+#app {
+  min-height: 100%;
+  min-height: 100dvh;
 }
 
 body {
@@ -21,10 +93,91 @@ body {
   background: var(--color-bg);
   color: var(--color-ink);
   font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-  -webkit-tap-highlight-color: transparent;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
 }
 
-/* Disable text selection in the kiosk to avoid accidental highlights on touch. */
+/* 16px minimum stops iOS from zooming into focused fields. */
+input,
+textarea,
+select {
+  font-size: max(16px, 1em);
+}
+
+button,
+a,
+[role="button"] {
+  touch-action: manipulation; /* no double-tap-zoom delay */
+}
+
+button,
+[role="button"] {
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+/* Kiosk is a touch surface without body text: no accidental highlights. */
 .kiosk {
   user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+
+/* One visible focus ring for keyboard users, in the brand colour. */
+:where(a, button, input, select, textarea, [tabindex]):focus-visible {
+  outline: 2px solid var(--color-brand);
+  outline-offset: 2px;
+}
+
+/* Content photos get a 1px inset outline so they never bleed into the page. */
+.photo-outline {
+  outline: 1px solid oklch(1 0 0 / 0.1);
+  outline-offset: -1px;
+}
+
+/* Skeleton placeholder: a calm, linear shimmer while content loads. */
+.skeleton {
+  background-color: rgb(30 41 59 / 0.7);
+  background-image: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgb(148 163 184 / 0.08) 50%,
+    transparent 100%
+  );
+  background-size: 200% 100%;
+  animation: var(--animate-shimmer);
+}
+
+/* Crosshair skeleton host: hide placeholder data until the runtime (loaded
+ * on demand) takes over, so fake values never flash. */
+[data-crosshair="loading"] > :not(.cs-ov) {
+  opacity: 0;
+}
+
+/* Images fade in once decoded instead of popping in line by line. */
+img[data-fade] {
+  opacity: 0;
+  transition: opacity 300ms var(--ease-out-soft);
+}
+img[data-fade][data-loaded] {
+  opacity: 1;
+}
+
+/* ---------------------------------------------------------------------------
+ * Reduced motion: keep the feedback, drop the movement. Animations collapse
+ * to a short opacity fade; the shimmer stops.
+ * ------------------------------------------------------------------------- */
+@media (prefers-reduced-motion: reduce) {
+  /* The crosshair skeleton handles reduced motion itself (static blocks). */
+  :not(.cs-ov, .cs-ov *),
+  :not(.cs-ov *)::before,
+  :not(.cs-ov *)::after {
+    animation-name: fade-in !important;
+    animation-duration: 150ms !important;
+    animation-iteration-count: 1 !important;
+    transition-property: opacity, color, background-color, border-color !important;
+  }
+  .skeleton {
+    animation: none !important;
+  }
 }

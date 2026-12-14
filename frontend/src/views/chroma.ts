@@ -1,5 +1,5 @@
 import { api, type ChromaKey, type Region } from '../api';
-import { h, clear, cls, adminPage } from '../ui';
+import { h, clear, cls, adminPage, statusLine } from '../ui';
 
 function hex(c: [number, number, number]): string {
   return '#' + c.map((v) => v.toString(16).padStart(2, '0')).join('');
@@ -41,7 +41,7 @@ export async function renderChroma(app: HTMLElement): Promise<void> {
     alt: 'Live-Vorschau',
   });
   const selBox = h('div', {
-    class: 'absolute border-2 border-sky-400 bg-sky-400/20 pointer-events-none',
+    class: 'absolute border-2 border-brand bg-brand/20 pointer-events-none',
   });
   const liveWrap = h(
     'div',
@@ -122,7 +122,7 @@ export async function renderChroma(app: HTMLElement): Promise<void> {
     debouncedPreview();
   });
 
-  const enabled = h('input', { type: 'checkbox', class: 'w-5 h-5 accent-sky-500' }) as HTMLInputElement;
+  const enabled = h('input', { type: 'checkbox', class: 'w-5 h-5 accent-brand' }) as HTMLInputElement;
   enabled.checked = key.enabled;
   enabled.addEventListener('change', () => {
     key.enabled = enabled.checked;
@@ -144,7 +144,7 @@ export async function renderChroma(app: HTMLElement): Promise<void> {
       max,
       step,
       value: get(),
-      class: 'w-full accent-sky-500',
+      class: 'w-full accent-brand',
     }) as HTMLInputElement;
     input.addEventListener('input', () => {
       const v = parseFloat(input.value);
@@ -178,15 +178,15 @@ export async function renderChroma(app: HTMLElement): Promise<void> {
   };
 
   // Lighting feedback
-  const evenBar = h('div', { class: 'h-2 rounded-full bg-slate-700 overflow-hidden' }, h('div', { class: 'h-full w-0 bg-emerald-500 transition-all' }));
-  const evenMsg = h('p', { class: 'text-sm text-slate-300 mt-2 min-h-[1.25rem]' });
+  const evenBar = h('div', { class: 'h-2 rounded-full bg-slate-700 overflow-hidden' }, h('div', { class: 'h-full w-0 bg-emerald-500 transition-[width,background-color] duration-300 ease-out' }));
+  const evenMsg = statusLine('p');
   const showEvenness = (score: number, message: string) => {
     const bar = evenBar.firstElementChild as HTMLElement;
     bar.style.width = `${Math.round(score * 100)}%`;
     bar.className =
-      'h-full transition-all ' +
+      'h-full transition-[width,background-color] duration-300 ease-out ' +
       (score > 0.8 ? 'bg-emerald-500' : score > 0.55 ? 'bg-amber-500' : 'bg-red-500');
-    evenMsg.textContent = message;
+    evenMsg.show(message, score > 0.8 ? 'success' : score > 0.55 ? 'warning' : 'error');
   };
 
   const calibrateBtn = h(
@@ -205,7 +205,7 @@ export async function renderChroma(app: HTMLElement): Promise<void> {
           showEvenness(cal.evenness, cal.message);
           void refreshPreview();
         } catch (e) {
-          evenMsg.textContent = e instanceof Error ? e.message : 'Kalibrierung fehlgeschlagen';
+          evenMsg.show(e instanceof Error ? e.message : 'Kalibrierung fehlgeschlagen', 'error');
         }
       },
     },
@@ -224,7 +224,7 @@ export async function renderChroma(app: HTMLElement): Promise<void> {
     'Ansicht: Ergebnis / Maske',
   );
 
-  const saveMsg = h('span', { class: 'text-sm text-emerald-400 min-h-[1.25rem]' });
+  const saveMsg = statusLine('span');
   const saveBtn = h(
     'button',
     {
@@ -232,10 +232,10 @@ export async function renderChroma(app: HTMLElement): Promise<void> {
       onclick: async () => {
         try {
           await api.putChroma(key);
-          saveMsg.textContent = 'Gespeichert ✓';
-          setTimeout(() => (saveMsg.textContent = ''), 2000);
+          saveMsg.show('Gespeichert', 'success');
+          setTimeout(() => saveMsg.show(''), 2500);
         } catch (e) {
-          saveMsg.textContent = e instanceof Error ? e.message : 'Fehler';
+          saveMsg.show(e instanceof Error ? e.message : 'Fehler', 'error');
         }
       },
     },
@@ -254,7 +254,7 @@ export async function renderChroma(app: HTMLElement): Promise<void> {
       await loadBackgrounds();
       void refreshPreview();
     } catch (e) {
-      saveMsg.textContent = e instanceof Error ? e.message : 'Upload-Fehler';
+      saveMsg.show(e instanceof Error ? e.message : 'Upload-Fehler', 'error');
     }
     fileInput.value = '';
   });
@@ -268,7 +268,7 @@ export async function renderChroma(app: HTMLElement): Promise<void> {
         {
           class:
             'relative aspect-square rounded-lg overflow-hidden cursor-pointer ring-2 ' +
-            (bg.selected ? 'ring-sky-400' : 'ring-transparent hover:ring-slate-600'),
+            (bg.selected ? 'ring-brand' : 'ring-transparent hover:ring-slate-600'),
           onclick: async () => {
             await api.selectBackground(bg.ulid);
             await loadBackgrounds();
@@ -298,7 +298,7 @@ export async function renderChroma(app: HTMLElement): Promise<void> {
       {
         class:
           'aspect-square rounded-lg border-2 border-dashed border-slate-600 text-slate-400 ' +
-          'hover:border-sky-500 hover:text-sky-400 grid place-items-center text-3xl',
+          'hover:border-brand hover:text-brand grid place-items-center text-3xl',
         onclick: () => fileInput.click(),
       },
       '+',
@@ -328,7 +328,7 @@ export async function renderChroma(app: HTMLElement): Promise<void> {
           h('p', { class: 'text-sm text-slate-400' }, 'Ziehe ein Rechteck über das Tuch / die Wand, dann kalibriere automatisch.'),
           liveWrap,
           calibrateBtn,
-          h('div', {}, h('div', { class: 'text-sm mb-1 text-slate-300' }, 'Ausleuchtung'), evenBar, evenMsg),
+          h('div', {}, h('div', { class: 'text-sm mb-1 text-slate-300' }, 'Ausleuchtung'), evenBar, h('div', { class: 'mt-2' }, evenMsg)),
         ),
         // Right: WYSIWYG + controls
         h(

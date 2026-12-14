@@ -1,5 +1,5 @@
 import { api } from '../api';
-import { h, clear, cls } from '../ui';
+import { h, clear, cls, busy, icon } from '../ui';
 
 export async function renderSetup(app: HTMLElement): Promise<void> {
   clear(app);
@@ -8,8 +8,10 @@ export async function renderSetup(app: HTMLElement): Promise<void> {
   const password = h('input', {
     type: 'password',
     class: cls.input,
-    placeholder: 'Admin-Passwort (mindestens 6 Zeichen)',
+    placeholder: 'Mindestens 6 Zeichen',
     autocomplete: 'new-password',
+    minlength: 6,
+    required: true,
   }) as HTMLInputElement;
 
   const eventName = h('input', {
@@ -27,14 +29,17 @@ export async function renderSetup(app: HTMLElement): Promise<void> {
   ) as HTMLSelectElement;
   language.value = status?.language ?? 'de';
 
-  const error = h('p', { class: 'text-sm text-red-400 min-h-[1.25rem]' });
+  const error = h('p', {
+    class: 'flex items-center gap-1.5 text-sm text-red-400 min-h-[1.25rem] mb-2',
+    role: 'alert',
+  });
 
-  const submit = h(
-    'button',
-    {
-      class: cls.button + ' w-full',
-      onclick: async () => {
-        error.textContent = '';
+  const submit = h('button', { type: 'submit', class: cls.button + ' w-full' }, 'Einrichten & loslegen') as HTMLButtonElement;
+
+  const onSubmit = (e: Event) => {
+    e.preventDefault();
+    error.replaceChildren();
+    void busy(submit, async () => {
         try {
           await api.submitSetup({
             admin_password: password.value,
@@ -44,31 +49,38 @@ export async function renderSetup(app: HTMLElement): Promise<void> {
           // Log the operator in immediately so the admin area is reachable.
           await api.login(password.value).catch(() => {});
           location.hash = '#/';
-        } catch (e) {
-          error.textContent = e instanceof Error ? e.message : 'Fehler beim Einrichten.';
+        } catch (err) {
+          error.replaceChildren(icon('alert', 16), err instanceof Error ? err.message : 'Fehler beim Einrichten.');
         }
-      },
-    },
-    'Einrichten & loslegen',
-  );
+    });
+  };
 
   app.append(
     h(
       'div',
-      { class: 'min-h-full grid place-items-center px-4' },
+      { class: 'min-h-dvh grid place-items-center px-4 py-8' },
       h(
-        'div',
-        { class: cls.card + ' w-full max-w-md' },
-        h('h1', { class: 'text-2xl font-bold mb-1' }, 'Willkommen bei SnapStation'),
-        h('p', { class: 'text-slate-400 mb-6 text-sm' }, 'Ersteinrichtung — dauert nur einen Moment.'),
-        field('Admin-Passwort', password),
-        field('Event-Name', eventName),
-        field('Sprache', language),
+        'form',
+        { class: cls.card + ' w-full max-w-md animate-dialog-in', onsubmit: onSubmit },
+        h('h1', { class: 'text-2xl font-bold mb-1 text-balance animate-enter' }, 'Willkommen bei SnapStation'),
+        h(
+          'p',
+          { class: 'text-slate-400 mb-6 text-sm animate-enter [animation-delay:100ms]' },
+          'Ersteinrichtung — dauert nur einen Moment.',
+        ),
+        h(
+          'div',
+          { class: 'animate-enter [animation-delay:200ms]' },
+          field('Admin-Passwort', password),
+          field('Event-Name', eventName),
+          field('Sprache', language),
+        ),
         error,
         submit,
       ),
     ),
   );
+  password.focus();
 }
 
 function field(label: string, input: HTMLElement): HTMLElement {

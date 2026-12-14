@@ -1,5 +1,5 @@
 import { api, type Theme } from '../api';
-import { h, clear, cls, adminPage } from '../ui';
+import { h, clear, cls, adminPage, statusLine } from '../ui';
 import { applyTheme, setBrandColor, setBackgroundColor } from '../theme';
 
 function field(label: string, input: HTMLElement): HTMLElement {
@@ -37,7 +37,7 @@ export async function renderDesign(app: HTMLElement): Promise<void> {
     alt: 'Logo',
   }) as HTMLImageElement;
   const logoInput = h('input', { type: 'file', accept: 'image/*', class: 'hidden' }) as HTMLInputElement;
-  const designMsg = h('span', { class: 'text-sm text-emerald-400 min-h-[1.25rem]' });
+  const designMsg = statusLine('span');
   logoInput.addEventListener('change', async () => {
     const f = logoInput.files?.[0];
     if (!f) return;
@@ -46,9 +46,9 @@ export async function renderDesign(app: HTMLElement): Promise<void> {
       t.logo_url = r.logo_url;
       logoPreview.src = r.logo_url + '?t=' + Date.now();
       logoPreview.classList.remove('hidden');
-      designMsg.textContent = 'Logo hochgeladen ✓';
+      designMsg.show('Logo hochgeladen', 'success');
     } catch (e) {
-      designMsg.textContent = e instanceof Error ? e.message : 'Fehler';
+      designMsg.show(e instanceof Error ? e.message : 'Fehler', 'error');
     }
     logoInput.value = '';
   });
@@ -68,10 +68,10 @@ export async function renderDesign(app: HTMLElement): Promise<void> {
             kiosk_bg_url: t.kiosk_bg_url,
           });
           await applyTheme();
-          designMsg.textContent = 'Gespeichert ✓';
-          setTimeout(() => (designMsg.textContent = ''), 2000);
+          designMsg.show('Gespeichert', 'success');
+          setTimeout(() => designMsg.show(''), 2500);
         } catch (e) {
-          designMsg.textContent = e instanceof Error ? e.message : 'Fehler';
+          designMsg.show(e instanceof Error ? e.message : 'Fehler', 'error');
         }
       },
     },
@@ -85,7 +85,7 @@ export async function renderDesign(app: HTMLElement): Promise<void> {
     alt: 'Hintergrund',
   }) as HTMLImageElement;
   const bgInput = h('input', { type: 'file', accept: 'image/*', class: 'hidden' }) as HTMLInputElement;
-  const bgMsg = h('span', { class: 'text-sm text-emerald-400 min-h-[1.25rem]' });
+  const bgMsg = statusLine('span');
   bgInput.addEventListener('change', async () => {
     const f = bgInput.files?.[0];
     if (!f) return;
@@ -94,10 +94,9 @@ export async function renderDesign(app: HTMLElement): Promise<void> {
       t.kiosk_bg_url = r.kiosk_bg_url;
       bgPreview.src = r.kiosk_bg_url + '?t=' + Date.now();
       bgPreview.classList.remove('hidden');
-      bgMsg.textContent = 'Hochgeladen ✓';
+      bgMsg.show('Hochgeladen', 'success');
     } catch (e) {
-      bgMsg.className = 'text-sm text-red-400 min-h-[1.25rem]';
-      bgMsg.textContent = e instanceof Error ? e.message : 'Fehler';
+      bgMsg.show(e instanceof Error ? e.message : 'Fehler', 'error');
     }
     bgInput.value = '';
   });

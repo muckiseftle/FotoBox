@@ -1,5 +1,5 @@
 import { api } from '../api';
-import { h, clear, cls } from '../ui';
+import { h, clear, cls, busy, icon } from '../ui';
 
 /** Render the admin login form; calls `onSuccess` once authenticated. */
 export function renderLogin(app: HTMLElement, onSuccess: () => void): void {
@@ -7,39 +7,48 @@ export function renderLogin(app: HTMLElement, onSuccess: () => void): void {
 
   const password = h('input', {
     type: 'password',
+    name: 'password',
     class: cls.input,
     placeholder: 'Admin-Passwort',
     autocomplete: 'current-password',
+    required: true,
+    'aria-describedby': 'login-error',
   }) as HTMLInputElement;
-  const error = h('p', { class: 'text-sm text-red-400 min-h-[1.25rem]' });
-
-  const submit = async () => {
-    error.textContent = '';
-    try {
-      await api.login(password.value);
-      onSuccess();
-    } catch (e) {
-      error.textContent = e instanceof Error ? e.message : 'Anmeldung fehlgeschlagen';
-    }
-  };
-  password.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') void submit();
+  const error = h('p', {
+    id: 'login-error',
+    class: 'flex items-center gap-1.5 text-sm text-red-400 min-h-[1.25rem]',
+    role: 'alert',
   });
+  const submitBtn = h('button', { type: 'submit', class: cls.button + ' w-full' }, 'Anmelden') as HTMLButtonElement;
 
-  app.append(
-    h(
-      'div',
-      { class: 'min-h-full grid place-items-center px-4' },
-      h(
-        'div',
-        { class: cls.card + ' w-full max-w-sm' },
-        h('h1', { class: 'text-xl font-bold mb-1' }, 'Admin-Anmeldung'),
-        h('p', { class: 'text-slate-400 text-sm mb-4' }, 'Bitte mit dem Admin-Passwort anmelden.'),
-        h('label', { class: 'block mb-3' }, password),
-        error,
-        h('button', { class: cls.button + ' w-full', onclick: () => void submit() }, 'Anmelden'),
-        h('a', { class: 'block text-center text-sm text-slate-400 mt-4', href: '#/' }, 'Zur Kiosk-Ansicht'),
-      ),
-    ),
+  const form = h(
+    'form',
+    {
+      class: cls.card + ' w-full max-w-sm animate-dialog-in',
+      onsubmit: (e: Event) => {
+        e.preventDefault();
+        error.replaceChildren();
+        password.removeAttribute('aria-invalid');
+        void busy(submitBtn, async () => {
+          try {
+            await api.login(password.value);
+            onSuccess();
+          } catch (err) {
+            password.setAttribute('aria-invalid', 'true');
+            error.replaceChildren(icon('alert', 16), err instanceof Error ? err.message : 'Anmeldung fehlgeschlagen');
+            password.select();
+          }
+        });
+      },
+    },
+    h('h1', { class: 'text-xl font-bold mb-1 animate-enter' }, 'Admin-Anmeldung'),
+    h('p', { class: 'text-slate-400 text-sm mb-4 animate-enter [animation-delay:100ms]' }, 'Bitte mit dem Admin-Passwort anmelden.'),
+    h('label', { class: 'block mb-2 animate-enter [animation-delay:200ms]' }, h('span', { class: 'sr-only' }, 'Admin-Passwort'), password),
+    error,
+    submitBtn,
+    h('a', { class: 'block text-center text-sm text-slate-400 hover:text-slate-200 mt-4 py-1', href: '#/' }, 'Zur Kiosk-Ansicht'),
   );
+
+  app.append(h('div', { class: 'min-h-dvh grid place-items-center px-4' }, form));
+  password.focus();
 }

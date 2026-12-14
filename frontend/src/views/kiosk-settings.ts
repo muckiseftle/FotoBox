@@ -1,5 +1,5 @@
 import { api, type KioskSettings } from '../api';
-import { h, clear, cls, adminPage } from '../ui';
+import { h, clear, cls, adminPage, statusLine } from '../ui';
 
 function toggle(label: string, checked: boolean, hint?: string): { row: HTMLElement; input: HTMLInputElement } {
   const input = h('input', { type: 'checkbox', class: 'w-5 h-5 accent-brand' }) as HTMLInputElement;
@@ -33,7 +33,7 @@ export async function renderKioskSettings(app: HTMLElement): Promise<void> {
   const result = h('input', { type: 'number', min: 0, max: 120, value: k.result_seconds, class: cls.input }) as HTMLInputElement;
   const galleryIdle = h('input', { type: 'number', min: 0, max: 600, value: k.gallery_idle_seconds, class: cls.input }) as HTMLInputElement;
 
-  const msg = h('span', { class: 'text-sm text-emerald-400 min-h-[1.25rem]' });
+  const msg = statusLine('span');
   const save = h(
     'button',
     {
@@ -50,12 +50,10 @@ export async function renderKioskSettings(app: HTMLElement): Promise<void> {
             result_seconds: Number(result.value) || 0,
             gallery_idle_seconds: Number(galleryIdle.value) || 0,
           });
-          msg.className = 'text-sm text-emerald-400 min-h-[1.25rem]';
-          msg.textContent = 'Gespeichert ✓';
-          setTimeout(() => (msg.textContent = ''), 2000);
+          msg.show('Gespeichert', 'success');
+          setTimeout(() => msg.show(''), 2500);
         } catch (e) {
-          msg.className = 'text-sm text-red-400 min-h-[1.25rem]';
-          msg.textContent = e instanceof Error ? e.message : 'Fehler';
+          msg.show(e instanceof Error ? e.message : 'Fehler', 'error');
         }
       },
     },

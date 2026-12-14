@@ -1,5 +1,5 @@
 import { api, type Comfort } from '../api';
-import { h, clear, cls, adminPage } from '../ui';
+import { h, clear, cls, adminPage, statusLine } from '../ui';
 
 function field(label: string, input: HTMLElement): HTMLElement {
   return h(
@@ -32,7 +32,7 @@ export async function renderSettings(app: HTMLElement): Promise<void> {
   const ssIdle = h('input', { type: 'number', min: 0, max: 3600, value: c.slideshow_idle, class: cls.input }) as HTMLInputElement;
   const ssInterval = h('input', { type: 'number', min: 1, max: 60, value: c.slideshow_interval, class: cls.input }) as HTMLInputElement;
 
-  const comfortMsg = h('span', { class: 'text-sm text-emerald-400 min-h-[1.25rem]' });
+  const comfortMsg = statusLine('span');
   const saveComfort = h(
     'button',
     {
@@ -45,10 +45,10 @@ export async function renderSettings(app: HTMLElement): Promise<void> {
             slideshow_idle: Number(ssIdle.value) || 0,
             slideshow_interval: Number(ssInterval.value) || 5,
           });
-          comfortMsg.textContent = 'Gespeichert ✓';
-          setTimeout(() => (comfortMsg.textContent = ''), 2000);
+          comfortMsg.show('Gespeichert', 'success');
+          setTimeout(() => comfortMsg.show(''), 2500);
         } catch (e) {
-          comfortMsg.textContent = e instanceof Error ? e.message : 'Fehler';
+          comfortMsg.show(e instanceof Error ? e.message : 'Fehler', 'error');
         }
       },
     },
@@ -72,21 +72,18 @@ export async function renderSettings(app: HTMLElement): Promise<void> {
     if (targetSel.value) pathInput.value = targetSel.value;
   });
 
-  const backupMsg = h('span', { class: 'text-sm min-h-[1.25rem]' });
+  const backupMsg = statusLine('span');
   const backupBtn = h(
     'button',
     {
       class: cls.button,
       onclick: async () => {
-        backupMsg.className = 'text-sm min-h-[1.25rem] text-slate-300';
-        backupMsg.textContent = 'Exportiere …';
+        backupMsg.show('Exportiere …', 'info');
         try {
           const r = await api.backup(pathInput.value);
-          backupMsg.className = 'text-sm min-h-[1.25rem] text-emerald-400';
-          backupMsg.textContent = `${r.copied} von ${r.total} Fotos exportiert nach ${r.path}`;
+          backupMsg.show(`${r.copied} von ${r.total} Fotos exportiert nach ${r.path}`, 'success');
         } catch (e) {
-          backupMsg.className = 'text-sm min-h-[1.25rem] text-red-400';
-          backupMsg.textContent = e instanceof Error ? e.message : 'Fehler';
+          backupMsg.show(e instanceof Error ? e.message : 'Fehler', 'error');
         }
       },
     },

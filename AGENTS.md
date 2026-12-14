@@ -1,0 +1,42 @@
+# SnapStation – Hinweise für KI-Agenten
+
+Rust-Backend (`crates/`, `snap-bin/`) + Vanilla-TypeScript-PWA mit Tailwind v4 (`frontend/`).
+Das Frontend wird nach `crates/snap-web/assets` gebaut und per `rust-embed` eingebettet.
+
+## Skills
+
+Projekt-Skills liegen in `.agents/skills/` (für Claude Code verlinkt nach `.claude/skills/`),
+Herkunft und Version in `skills-lock.json`. Aktualisieren: `npx skills update -p`.
+
+Für UI-Arbeit am Frontend diese Skills heranziehen:
+
+| Aufgabe | Skill |
+|---------|-------|
+| Animationen, Übergänge, Druck-Feedback | `better-motion`, `animate`, `emil-design-eng` |
+| Farben, Kontrast, Tokens | `better-colors` |
+| Oberflächen, Icons, Schatten, Radien | `better-ui` |
+| Tastatur, Fokus, ARIA, reduzierte Bewegung | `better-accessibility` |
+| Handy / installierte PWA | `mobile-native` |
+| Ladezustände | `crosshair-skeleton` (sparsam!), sonst `skeleton()` aus `ui.ts` |
+| Gesamt-Review eines Screens | `better-interface`, `interface-review` |
+
+## Frontend-Konventionen
+
+- **Bausteine aus `frontend/src/ui.ts` verwenden**, keine eigenen Klassenketten:
+  `cls.button` (eine primäre Aktion pro Ansicht), `cls.ghost`, `cls.danger`, `cls.glass` (auf dem Kamerabild),
+  `cls.input`, `cls.card`, `cls.muted`; `icon()` / `label()` statt Emojis;
+  `statusLine()` für Meldungen (Ton + Icon + `aria-live`), `busy()` für laufende Aktionen,
+  `skeleton()` / `fadeImg()` für Ladezustände, `emptyState()` für Leer- und Fehlerzustände.
+- **Farben:** Akzent nur über `brand` / `on-brand` (themebar, Kontrast wird in `theme.ts` berechnet).
+  Keine festen `sky-*`-Akzente. Farbe ist nie das einzige Signal.
+- **Motion:** Tokens aus `style.css` (`animate-enter`, `animate-fade-in`, `animate-dialog-in`, `ease-out-soft`).
+  Druck-Feedback `scale 0.96 / 150 ms`, nur benannte Properties transitionieren (nie `transition-all`).
+  Häufige Interaktionen (Navigation, Hover) ohne Bewegung. `prefers-reduced-motion` ist global abgefangen.
+- **Mobile:** `h-dvh`/`min-h-dvh` statt `100vh`, Safe-Area-Insets an Rändern, Touch-Ziele ≥ 44 px.
+
+## Prüfen
+
+```bash
+cd frontend && npx tsc --noEmit -p . && npm run build
+cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace
+```

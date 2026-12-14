@@ -1,5 +1,5 @@
 import { api, type Photo, COLLAGE_SHOTS, setPublicHost } from '../api';
-import { h, clear, cls, sleep } from '../ui';
+import { h, clear, cls, sleep, icon, label, spinner, statusLine } from '../ui';
 import { theme } from '../theme';
 import { t, getLang, setLang } from '../i18n';
 
@@ -46,18 +46,27 @@ export function renderKiosk(app: HTMLElement): void {
     'button',
     {
       class:
-        'w-24 h-24 rounded-full bg-white/90 active:scale-95 transition-transform ' +
-        'shadow-2xl ring-4 ring-brand/60 shrink-0',
+        'group grid place-items-center w-24 h-24 rounded-full bg-white/90 shrink-0 ' +
+        'shadow-[0_10px_40px_rgb(0_0_0/0.45)] ring-4 ring-brand/60 ' +
+        'transition-[scale,box-shadow] duration-150 ease-out active:scale-[0.96] hover:ring-brand/90',
       'aria-label': t('shutter'),
     },
-    h('span', { class: 'block w-16 h-16 rounded-full bg-brand mx-auto' }),
+    h('span', {
+      class:
+        'block w-16 h-16 rounded-full bg-brand transition-[scale] duration-150 ease-out ' +
+        'group-active:scale-[0.92]',
+    }),
   );
 
   // Branding overlay (logo + event title), driven by the saved theme.
   const th = theme();
   const brand = h(
     'div',
-    { class: 'absolute top-4 left-4 flex items-center gap-3 text-white drop-shadow-lg' },
+    {
+      class:
+        'absolute top-[max(1rem,env(safe-area-inset-top))] left-[max(1rem,env(safe-area-inset-left))] ' +
+        'flex items-center gap-3 text-white drop-shadow-lg animate-fade-in',
+    },
     th.logo_url ? h('img', { src: th.logo_url, alt: '', class: 'h-12 w-auto' }) : '',
     h(
       'div',
@@ -71,43 +80,34 @@ export function renderKiosk(app: HTMLElement): void {
     'a',
     {
       href: '#/admin',
-      class: 'text-slate-200/70 hover:text-white text-2xl leading-none',
+      class:
+        'grid place-items-center w-11 h-11 rounded-full text-white/75 hover:text-white hover:bg-white/10 ' +
+        'transition-colors duration-150',
       'aria-label': 'Admin',
     },
-    '⚙',
+    icon('settings', 22),
   );
 
   const galleryBtn = h(
     'a',
-    {
-      href: '#/gallery',
-      class:
-        'flex items-center gap-2 bg-black/40 hover:bg-black/60 text-white text-sm font-medium px-4 py-3 ' +
-        'rounded-xl backdrop-blur whitespace-nowrap shrink-0',
-      'aria-label': t('gallery'),
-    },
-    h('img', { src: '/gallery.svg', alt: '', class: 'w-5 h-5' }),
-    h('span', {}, t('gallery')),
+    { href: '#/gallery', class: cls.glass },
+    ...label(t('gallery'), 'images'),
   );
 
   // Optional collage button (revealed when collage capture is enabled).
   const collageBtn = h(
     'button',
-    {
-      class:
-        'hidden flex items-center gap-2 bg-black/40 hover:bg-black/60 text-white text-sm font-medium px-4 py-3 ' +
-        'rounded-xl backdrop-blur whitespace-nowrap shrink-0',
-      'aria-label': 'Collage',
-    },
-    h('span', { class: 'text-base leading-none' }, '▦'),
-    h('span', {}, 'Collage'),
+    { class: cls.glass + ' hidden' },
+    ...label('Collage', 'grid'),
   );
 
   const langToggle = h(
     'button',
     {
-      class: 'text-slate-200/70 hover:text-white text-sm font-semibold',
-      'aria-label': 'Sprache / Language',
+      class:
+        'grid place-items-center min-w-11 h-11 px-2 rounded-full text-white/75 hover:text-white ' +
+        'hover:bg-white/10 text-sm font-semibold tracking-wide transition-colors duration-150',
+      'aria-label': t('language'),
     },
     getLang().toUpperCase(),
   );
@@ -118,7 +118,11 @@ export function renderKiosk(app: HTMLElement): void {
 
   const topRight = h(
     'div',
-    { class: 'absolute top-4 right-4 flex items-center gap-4' },
+    {
+      class:
+        'absolute top-[max(0.5rem,env(safe-area-inset-top))] right-[max(0.5rem,env(safe-area-inset-right))] ' +
+        'flex items-center gap-1',
+    },
     langToggle,
     gear,
   );
@@ -126,7 +130,11 @@ export function renderKiosk(app: HTMLElement): void {
   // Bottom bar: gallery + collage buttons flank the (centred) shutter.
   const bottomBar = h(
     'div',
-    { class: 'absolute bottom-8 left-1/2 -translate-x-1/2 flex items-center gap-6' },
+    {
+      class:
+        'absolute bottom-[max(2rem,calc(env(safe-area-inset-bottom)+1rem))] left-1/2 -translate-x-1/2 ' +
+        'flex items-center gap-6 animate-enter',
+    },
     galleryBtn,
     shutter,
     collageBtn,
@@ -134,7 +142,7 @@ export function renderKiosk(app: HTMLElement): void {
 
   const stage = h(
     'div',
-    { class: 'kiosk relative w-full h-full bg-black overflow-hidden' },
+    { class: 'kiosk relative w-full h-dvh bg-black overflow-hidden' },
     bgImg,
     preview,
     overlay,
@@ -221,12 +229,61 @@ export function renderKiosk(app: HTMLElement): void {
       h(
         'div',
         { class: 'flex flex-col items-center gap-2' },
-        sub ? h('div', { class: 'text-white/90 font-semibold text-3xl drop-shadow-lg' }, sub) : '',
+        sub
+          ? h('div', { class: 'text-white/90 font-semibold text-3xl drop-shadow-lg tabular-nums' }, sub)
+          : '',
         h(
           'div',
-          { class: 'text-white font-black drop-shadow-2xl text-[28vh] leading-none animate-pulse' },
+          {
+            class:
+              'text-white font-black drop-shadow-2xl text-[28vh] leading-none tabular-nums animate-count-pop',
+            role: 'timer',
+            'aria-live': 'assertive',
+          },
           text,
         ),
+      ),
+    );
+  };
+
+  // Last beat before the shutter fires: icon + "Smile!".
+  const showSmile = (sub?: string) => {
+    overlay.replaceChildren(
+      h(
+        'div',
+        { class: 'flex flex-col items-center gap-4 text-white drop-shadow-2xl animate-count-pop' },
+        sub ? h('div', { class: 'text-white/90 font-semibold text-3xl tabular-nums' }, sub) : '',
+        icon('camera', 120, 'drop-shadow-2xl'),
+        h('div', { class: 'font-black text-6xl tracking-tight', 'aria-live': 'assertive' }, t('smile')),
+      ),
+    );
+  };
+
+  // Camera-flash cue at the moment of capture (opacity only; the element is
+  // invisible at rest, so reduced motion simply skips the flash).
+  const flash = () => {
+    const f = h('div', {
+      class: 'absolute inset-0 z-20 bg-white pointer-events-none opacity-0 animate-flash',
+      'aria-hidden': 'true',
+    });
+    stage.append(f);
+    f.addEventListener('animationend', () => f.remove(), { once: true });
+    setTimeout(() => f.remove(), 800);
+  };
+
+  // Honest wait state while the collage is composed on the server.
+  const showWorking = (text: string) => {
+    overlay.replaceChildren(
+      h(
+        'div',
+        {
+          class:
+            'flex items-center gap-3 rounded-2xl bg-black/60 backdrop-blur-md px-6 py-4 text-white ' +
+            'text-xl font-semibold animate-fade-in',
+          role: 'status',
+        },
+        spinner(22),
+        text,
       ),
     );
   };
@@ -236,13 +293,13 @@ export function renderKiosk(app: HTMLElement): void {
     overlay.replaceChildren(
       h(
         'div',
-        { class: 'absolute inset-0 bg-black/70 grid place-items-center p-6' },
+        { class: 'absolute inset-0 bg-black/70 grid place-items-center p-6 animate-fade-in' },
         h(
           'div',
-          { class: 'flex flex-col items-center gap-3' },
-          h('div', { class: 'text-white/90 font-semibold text-2xl' }, `Bild ${idx}/${total}`),
+          { class: 'flex flex-col items-center gap-3 animate-dialog-in' },
+          h('div', { class: 'text-white/90 font-semibold text-2xl tabular-nums' }, `${t('shot')} ${idx}/${total}`),
           h('img', {
-            class: 'max-h-[60vh] rounded-2xl shadow-2xl',
+            class: 'max-h-[60vh] rounded-2xl shadow-2xl photo-outline',
             src: api.photoUrl(photo.token),
             alt: '',
           }),
@@ -252,50 +309,53 @@ export function renderKiosk(app: HTMLElement): void {
   };
 
   const showResult = (photo: Photo) => {
-    const printStatus = h('p', { class: 'text-sm min-h-[1.25rem] text-slate-200' });
+    const printStatus = statusLine();
     const printBtn = h(
       'button',
       {
         class: cls.button,
         onclick: async () => {
-          printStatus.className = 'text-sm min-h-[1.25rem] text-slate-200';
-          printStatus.textContent = t('printSending');
+          printStatus.show(t('printSending'));
+          printBtn.disabled = true;
           try {
             const r = await api.print(photo.token);
-            printStatus.className = 'text-sm min-h-[1.25rem] text-emerald-300';
-            printStatus.textContent = r.status === 'done' ? t('printed') : t('printing');
+            printStatus.show(r.status === 'done' ? t('printed') : t('printing'), 'success');
           } catch (e) {
-            printStatus.className = 'text-sm min-h-[1.25rem] text-red-300';
-            printStatus.textContent = e instanceof Error ? e.message : t('printError');
+            printStatus.show(e instanceof Error ? e.message : t('printError'), 'error');
+          } finally {
+            printBtn.disabled = false;
           }
         },
       },
-      t('print'),
-    );
+      ...label(t('print'), 'printer'),
+    ) as HTMLButtonElement;
 
     overlay.replaceChildren(
       h(
         'div',
-        { class: 'pointer-events-auto absolute inset-0 bg-black/80 grid place-items-center p-6' },
+        {
+          class:
+            'pointer-events-auto absolute inset-0 bg-black/80 backdrop-blur-sm grid place-items-center p-6 ' +
+            'overflow-y-auto overscroll-contain animate-fade-in',
+        },
         h(
           'div',
           { class: 'max-w-3xl w-full flex flex-col items-center gap-4' },
           h('img', {
-            class: 'max-h-[68vh] rounded-2xl shadow-2xl',
+            class: 'max-h-[64vh] rounded-2xl shadow-2xl photo-outline animate-enter',
             src: api.photoUrl(photo.token),
             alt: 'Aufnahme',
           }),
           h(
             'div',
-            { class: 'flex gap-3 flex-wrap justify-center' },
+            { class: 'flex gap-3 flex-wrap justify-center animate-enter [animation-delay:100ms]' },
             kcfg.show_print ? printBtn : '',
-            h('button', { class: cls.ghost, onclick: () => backToLive() }, t('retake')),
+            h('button', { class: cls.ghost, onclick: () => backToLive() }, ...label(t('retake'), 'retake')),
             kcfg.allow_delete_after_capture
               ? h(
                   'button',
                   {
-                    class:
-                      'rounded-xl bg-red-600/80 hover:bg-red-600 text-white font-medium px-5 py-3 transition',
+                    class: cls.danger,
                     onclick: async () => {
                       try {
                         await api.deletePhoto(photo.token);
@@ -305,22 +365,28 @@ export function renderKiosk(app: HTMLElement): void {
                       backToLive();
                     },
                   },
-                  t('delete'),
+                  ...label(t('delete'), 'trash'),
                 )
               : '',
-            kcfg.show_gallery ? h('a', { class: cls.ghost, href: '#/gallery' }, t('toGallery')) : '',
+            kcfg.show_gallery
+              ? h('a', { class: cls.ghost, href: '#/gallery' }, ...label(t('toGallery'), 'images'))
+              : '',
           ),
           printStatus,
           kcfg.show_qr
             ? h(
                 'div',
-                { class: 'flex items-center gap-3 text-slate-300 text-sm' },
+                {
+                  class:
+                    'flex items-center gap-4 rounded-2xl bg-white/5 px-4 py-3 text-slate-200 text-sm ' +
+                    'animate-enter [animation-delay:200ms]',
+                },
                 h('img', {
                   class: 'w-24 h-24 rounded-lg bg-white p-1',
                   src: api.qrUrl(photo.token),
                   alt: 'QR-Code',
                 }),
-                h('span', {}, t('scanHint')),
+                h('span', { class: 'max-w-48 text-pretty' }, t('scanHint')),
               )
             : '',
         ),
@@ -356,14 +422,21 @@ export function renderKiosk(app: HTMLElement): void {
         beep();
         await sleep(800);
       }
-      showCountdown('📸');
+      showSmile();
+      flash();
       const photo = await api.capture();
       showResult(photo);
     } catch (e) {
       overlay.replaceChildren(
         h(
           'div',
-          { class: 'text-center text-white bg-red-600/80 rounded-xl px-6 py-4 pointer-events-auto' },
+          {
+            class:
+              'flex flex-col items-center text-center text-white bg-red-600/90 rounded-2xl px-6 py-5 ' +
+              'pointer-events-auto shadow-2xl animate-dialog-in',
+            role: 'alert',
+          },
+          icon('alert', 28, 'mb-2'),
           h('p', { class: 'font-semibold mb-1' }, t('captureFailed')),
           h('p', { class: 'text-sm opacity-90' }, e instanceof Error ? e.message : t('unknownError')),
         ),
@@ -383,24 +456,31 @@ export function renderKiosk(app: HTMLElement): void {
       for (let s = 0; s < n; s++) {
         const cd = Math.max(0, Math.min(10, collageCfg.countdown_seconds));
         for (let i = cd; i >= 1; i--) {
-          showCountdown(String(i), `Bild ${s + 1}/${n}`);
+          showCountdown(String(i), `${t('shot')} ${s + 1}/${n}`);
           beep();
           await sleep(800);
         }
-        showCountdown('📸', `Bild ${s + 1}/${n}`);
+        showSmile(`${t('shot')} ${s + 1}/${n}`);
+        flash();
         const photo = await api.capture();
         tokens.push(photo.token);
         showShotReview(photo, s + 1, n);
         await sleep(Math.max(0, collageCfg.review_seconds) * 1000);
       }
-      showCountdown('✨');
+      showWorking(t('composing'));
       const collage = await api.composeCollage(tokens, collageCfg.layout);
       showResult(collage);
     } catch (e) {
       overlay.replaceChildren(
         h(
           'div',
-          { class: 'text-center text-white bg-red-600/80 rounded-xl px-6 py-4 pointer-events-auto' },
+          {
+            class:
+              'flex flex-col items-center text-center text-white bg-red-600/90 rounded-2xl px-6 py-5 ' +
+              'pointer-events-auto shadow-2xl animate-dialog-in',
+            role: 'alert',
+          },
+          icon('alert', 28, 'mb-2'),
           h('p', { class: 'font-semibold mb-1' }, t('captureFailed')),
           h('p', { class: 'text-sm opacity-90' }, e instanceof Error ? e.message : t('unknownError')),
         ),
@@ -448,19 +528,29 @@ export function renderKiosk(app: HTMLElement): void {
       return;
     }
     let i = 0;
-    const img = h('img', {
-      class: 'absolute inset-0 w-full h-full object-contain transition-opacity duration-700',
-      src: api.photoUrl(photos[0]!.token),
-    }) as HTMLImageElement;
-    slideshowEl = h('div', { class: 'absolute inset-0 bg-black grid place-items-center z-30' }, img);
+    const layer = () =>
+      h('img', {
+        class:
+          'absolute inset-0 w-full h-full object-contain transition-opacity duration-700 ease-in-out opacity-0',
+        alt: '',
+      }) as HTMLImageElement;
+    let front = layer();
+    let back = layer();
+    front.src = api.photoUrl(photos[0]!.token);
+    front.style.opacity = '1';
+    slideshowEl = h('div', { class: 'absolute inset-0 bg-black z-30 animate-fade-in' }, back, front);
     stage.append(slideshowEl);
-    slideTimer = window.setInterval(() => {
+    slideTimer = window.setInterval(async () => {
       i = (i + 1) % photos.length;
-      img.style.opacity = '0';
-      setTimeout(() => {
-        img.src = api.photoUrl(photos[i]!.token);
-        img.style.opacity = '1';
-      }, 350);
+      back.src = api.photoUrl(photos[i]!.token);
+      try {
+        await back.decode(); // never fade to a half-loaded image
+      } catch {
+        return;
+      }
+      back.style.opacity = '1';
+      front.style.opacity = '0';
+      [front, back] = [back, front];
     }, Math.max(2, comfort.interval) * 1000);
   }
 

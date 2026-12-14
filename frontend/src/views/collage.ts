@@ -1,5 +1,5 @@
 import { api, type CollageSettings } from '../api';
-import { h, clear, cls, adminPage } from '../ui';
+import { h, clear, cls, adminPage, statusLine } from '../ui';
 
 function field(label: string, input: HTMLElement, hint?: string): HTMLElement {
   return h(
@@ -36,7 +36,7 @@ export async function renderCollage(app: HTMLElement): Promise<void> {
   const countdown = h('input', { type: 'number', min: 0, max: 10, value: c.countdown_seconds, class: cls.input }) as HTMLInputElement;
   const review = h('input', { type: 'number', min: 0, max: 10, value: c.review_seconds, class: cls.input }) as HTMLInputElement;
 
-  const msg = h('span', { class: 'text-sm text-emerald-400 min-h-[1.25rem]' });
+  const msg = statusLine('span');
   const save = h(
     'button',
     {
@@ -49,12 +49,10 @@ export async function renderCollage(app: HTMLElement): Promise<void> {
             countdown_seconds: Number(countdown.value) || 0,
             review_seconds: Number(review.value) || 0,
           });
-          msg.className = 'text-sm text-emerald-400 min-h-[1.25rem]';
-          msg.textContent = 'Gespeichert ✓';
-          setTimeout(() => (msg.textContent = ''), 2000);
+          msg.show('Gespeichert', 'success');
+          setTimeout(() => msg.show(''), 2500);
         } catch (e) {
-          msg.className = 'text-sm text-red-400 min-h-[1.25rem]';
-          msg.textContent = e instanceof Error ? e.message : 'Fehler';
+          msg.show(e instanceof Error ? e.message : 'Fehler', 'error');
         }
       },
     },

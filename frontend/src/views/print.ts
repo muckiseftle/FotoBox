@@ -1,5 +1,5 @@
 import { api, type PrinterInfo, type PrintJobView, type PrintSettings } from '../api';
-import { h, clear, cls, adminPage } from '../ui';
+import { h, clear, cls, adminPage, statusLine } from '../ui';
 
 function stateColor(state: string): string {
   if (state === 'stopped' || state === 'error') return 'text-red-400';
@@ -15,7 +15,7 @@ function printerCard(p: PrinterInfo): HTMLElement {
       'div',
       { class: 'flex items-center justify-between mb-1' },
       h('span', { class: 'font-medium truncate' }, p.name),
-      p.is_default ? h('span', { class: 'text-xs text-sky-400' }, 'Standard') : '',
+      p.is_default ? h('span', { class: 'text-xs text-brand' }, 'Standard') : '',
     ),
     h('div', { class: 'text-sm ' + stateColor(p.state) }, p.message),
   );
@@ -86,10 +86,10 @@ export async function renderPrint(app: HTMLElement): Promise<void> {
     class: cls.input,
   }) as HTMLInputElement;
   const limit = h('input', { type: 'number', min: 0, max: 50, value: s.limit, class: cls.input }) as HTMLInputElement;
-  const autoPrint = h('input', { type: 'checkbox', class: 'w-5 h-5 accent-sky-500' }) as HTMLInputElement;
+  const autoPrint = h('input', { type: 'checkbox', class: 'w-5 h-5 accent-brand' }) as HTMLInputElement;
   autoPrint.checked = s.auto_print;
 
-  const saveMsg = h('span', { class: 'text-sm text-emerald-400 min-h-[1.25rem]' });
+  const saveMsg = statusLine('span');
   const saveBtn = h(
     'button',
     {
@@ -103,10 +103,10 @@ export async function renderPrint(app: HTMLElement): Promise<void> {
             auto_print: autoPrint.checked,
             limit: Number(limit.value) || 0,
           });
-          saveMsg.textContent = 'Gespeichert ✓';
-          setTimeout(() => (saveMsg.textContent = ''), 2000);
+          saveMsg.show('Gespeichert', 'success');
+          setTimeout(() => saveMsg.show(''), 2500);
         } catch (e) {
-          saveMsg.textContent = e instanceof Error ? e.message : 'Fehler';
+          saveMsg.show(e instanceof Error ? e.message : 'Fehler', 'error');
         }
       },
     },

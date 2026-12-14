@@ -16,7 +16,7 @@ export default defineConfig({
         short_name: 'SnapStation',
         description: 'Event-Foto-Station',
         lang: 'de',
-        theme_color: '#0ea5e9',
+        theme_color: '#0b0f17',
         background_color: '#0b0f17',
         display: 'standalone',
         orientation: 'any',

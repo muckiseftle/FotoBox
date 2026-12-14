@@ -1,5 +1,5 @@
 import { api, type CameraInfo } from '../api';
-import { h, clear, cls, adminPage } from '../ui';
+import { h, clear, cls, adminPage, statusLine } from '../ui';
 
 function field(label: string, input: HTMLElement, hint?: string): HTMLElement {
   return h(
@@ -36,7 +36,7 @@ export async function renderCapture(app: HTMLElement): Promise<void> {
   const mirror = h('input', { type: 'checkbox', class: 'w-5 h-5 accent-brand' }) as HTMLInputElement;
   mirror.checked = cam.settings.mirror_preview;
 
-  const saveMsg = h('span', { class: 'text-sm text-emerald-400 min-h-[1.25rem]' });
+  const saveMsg = statusLine('span');
   const saveBtn = h(
     'button',
     {
@@ -51,12 +51,10 @@ export async function renderCapture(app: HTMLElement): Promise<void> {
             mirror_preview: mirror.checked,
             preview_mode: modeSel.value,
           });
-          saveMsg.className = 'text-sm text-emerald-400 min-h-[1.25rem]';
-          saveMsg.textContent = 'Gespeichert ✓';
-          setTimeout(() => (saveMsg.textContent = ''), 2000);
+          saveMsg.show('Gespeichert', 'success');
+          setTimeout(() => saveMsg.show(''), 2500);
         } catch (e) {
-          saveMsg.className = 'text-sm text-red-400 min-h-[1.25rem]';
-          saveMsg.textContent = e instanceof Error ? e.message : 'Fehler';
+          saveMsg.show(e instanceof Error ? e.message : 'Fehler', 'error');
         }
       },
     },

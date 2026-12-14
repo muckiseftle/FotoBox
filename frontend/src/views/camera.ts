@@ -1,5 +1,5 @@
 import { api, type CameraInfo } from '../api';
-import { h, clear, cls, adminPage } from '../ui';
+import { h, clear, cls, adminPage, statusLine } from '../ui';
 
 function field(label: string, input: HTMLElement, hint?: string): HTMLElement {
   return h(
@@ -38,21 +38,18 @@ export async function renderCamera(app: HTMLElement): Promise<void> {
         : 'text-emerald-400';
 
   // ---- Status / detect ----
-  const statusMsg = h('span', { class: 'text-sm min-h-[1.25rem]' });
+  const statusMsg = statusLine('span');
   const detectBtn = h(
     'button',
     {
       class: cls.ghost,
       onclick: async () => {
-        statusMsg.className = 'text-sm min-h-[1.25rem] text-slate-300';
-        statusMsg.textContent = 'Suche Kamera …';
+        statusMsg.show('Suche Kamera …', 'info');
         try {
           const r = await api.detectCamera();
-          statusMsg.className = 'text-sm min-h-[1.25rem] text-emerald-400';
-          statusMsg.textContent = `Erkannt: ${r.info.model}`;
+          statusMsg.show(`Erkannt: ${r.info.model}`, 'success');
         } catch (e) {
-          statusMsg.className = 'text-sm min-h-[1.25rem] text-red-400';
-          statusMsg.textContent = e instanceof Error ? e.message : 'Keine Kamera';
+          statusMsg.show(e instanceof Error ? e.message : 'Keine Kamera', 'error');
         }
       },
     },
@@ -68,7 +65,7 @@ export async function renderCamera(app: HTMLElement): Promise<void> {
   }
   camSel.value = String(cam.settings.camera_index);
 
-  const saveMsg = h('span', { class: 'text-sm text-emerald-400 min-h-[1.25rem]' });
+  const saveMsg = statusLine('span');
   const saveBtn = h(
     'button',
     {
@@ -77,12 +74,10 @@ export async function renderCamera(app: HTMLElement): Promise<void> {
         try {
           // Preserve capture settings; only change the selected device here.
           await api.setCamera({ ...cam.settings, camera_index: Number(camSel.value) || 0 });
-          saveMsg.className = 'text-sm text-emerald-400 min-h-[1.25rem]';
-          saveMsg.textContent = 'Gespeichert ✓';
-          setTimeout(() => (saveMsg.textContent = ''), 2000);
+          saveMsg.show('Gespeichert', 'success');
+          setTimeout(() => saveMsg.show(''), 2500);
         } catch (e) {
-          saveMsg.className = 'text-sm text-red-400 min-h-[1.25rem]';
-          saveMsg.textContent = e instanceof Error ? e.message : 'Fehler';
+          saveMsg.show(e instanceof Error ? e.message : 'Fehler', 'error');
         }
       },
     },
