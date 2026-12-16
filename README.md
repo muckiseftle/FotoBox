@@ -75,6 +75,7 @@ und Treiber-Updates kommen automatisch. Wartungsmenü: **Strg + Alt + F2**.
 **Fotos aufs Handy mit einem QR-Code:** Das Gäste-WLAN der Fotobox braucht
 weder Internet noch App – scannen, „Verbinden“ tippen, und das eigene Foto
 öffnet sich von selbst auf dem Handy.
+Alternativ (Beta): **AirDrop** direkt aufs iPhone – ganz ohne WLAN-Wechsel.
 
 ➡️ Anleitung und Details: **[os/README.md](os/README.md)**
 
@@ -178,6 +179,8 @@ snap-bin/            Binary `snapstation`
 - **Foto-Privatsphäre:** nicht erratbare Share-Tokens statt hochzählbarer IDs.
 - **Uploads** werden dekodiert & neu kodiert; SQL ist parametrisiert; Dateipfade kommen
   aus der DB, nicht aus URL-Eingaben.
+- **AirDrop (SnapStation-OS, optional):** nur senden, kein Empfang; Firewall auf `awdl0`;
+  die Steuerung ist nur am Kiosk (localhost) und für den Admin erreichbar.
 - Für eine geschlossene Event-Station ausgelegt (LAN/Hotspot, HTTP). Bei exponierten
   Setups einen TLS-Reverse-Proxy davorsetzen.
 
@@ -194,3 +197,7 @@ git tag v0.1.0 && git push origin v0.1.0
 
 Wahlweise unter **MIT** ([LICENSE-MIT](LICENSE-MIT)) oder **Apache-2.0**
 ([LICENSE-APACHE](LICENSE-APACHE)).
+
+Ausnahme: Das optionale AirDrop-Zusatzpaket in [`third_party/`](third_party/README.md)
+enthält fremde Programme unter **GPL-2.0** bzw. **GPL-3.0**. Sie laufen als eigene
+Prozesse und werden nicht in SnapStation hineinkompiliert.

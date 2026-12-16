@@ -50,6 +50,10 @@ modemmanager
 avahi-daemon
 libnss-mdns
 bluez
+# AirDrop (Paket snapstation-airdrop): Funkkarte, Firewall, Funk-Sperren
+iw
+nftables
+rfkill
 openssh-server
 
 # --- Drucken ----------------------------------------------------------------
@@ -66,4 +70,5 @@ pipewire pipewire-pulse wireplumber
 fonts-dejavu-core fonts-liberation2 fonts-noto-color-emoji
 
 # --- SnapStation (lokales Paket aus config/packages.chroot) ------------------
+# snapstation-airdrop kommt – wenn beim Bau dabei – über local-extras dazu.
 snapstation

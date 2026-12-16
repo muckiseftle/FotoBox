@@ -1,0 +1,255 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-only
+# shellcheck disable=SC1111,SC1112
+#
+# Macht die WLAN-Karte der SnapStation zum AirDrop-Funk (AWDL), solange dieser
+# Dienst läuft (snapstation-airdrop.service, als root). Angepasst aus
+# tools/airdropd.sh von airdropd (https://github.com/alexfrih/airdropd,
+# GPL-3.0-only):
+#   - eine Ad-hoc-Zelle auf der AWDL-BSSID hält den Kanal und lässt die Karte
+#     die Frames der iPhones bestätigen;
+#   - filin sendet und lauscht über eine Monitor-Schnittstelle daneben und
+#     stellt awdl0 bereit (ohne den Diagnose-Webserver: --no-http);
+#   - die AirDrop-Engine startet der SnapStation-Server selbst (nur senden).
+# Dazu: Bluetooth einschalten (Weckruf an die iPhones) und auf awdl0 keine
+# eingehenden Verbindungen zulassen. Beim Beenden bekommt NetworkManager die
+# Karte zurück.
+set -uo pipefail
+
+LIB=/usr/lib/snapstation-airdrop
+STATUS=${SNAP_AIRDROP_STATUS:-/var/lib/snapstation/airdrop-status.json}
+WIFI_IFACE=${WIFI_IFACE:-}
+# 5 GHz zuerst: iPhones verbringen die meisten AWDL-Zeitfenster auf Kanal 149/44.
+CELL_FREQS=${CELL_FREQS:-"5745 5220 2437"}
+CELL_WIDTHS_5GHZ=${CELL_WIDTHS_5GHZ:-"HT40+ HT20"}
+CELL_WIDTHS_2GHZ=${CELL_WIDTHS_2GHZ:-"HT20"}
+
+MON=mon0
+CELL_VIF=awdlibss0
+HOST=awdl0
+AWDL_BSSID=00:25:00:ff:94:73
+RUN=/run/snapstation-airdrop
+NFT_TABLE=snapstation_awdl
+
+filin_pid=""
+cell=""
+converted=0
+failed=""
+bluetooth=false
+channel=""
+
+log() { printf 'snapstation-airdrop: %s\n' "$*" >&2; }
+
+write_status() { # state message
+    local dir tmp
+    dir=$(dirname "$STATUS")
+    [ -d "$dir" ] || return 0
+    tmp=$(mktemp "$dir/.airdrop-status.XXXXXX") || return 0
+    jq -n --arg state "$1" --arg message "$2" --arg iface "$WIFI_IFACE" \
+        --arg channel "$channel" --argjson bluetooth "$bluetooth" \
+        '{state: $state, message: $message, iface: $iface, channel: $channel, bluetooth: $bluetooth}' >"$tmp" &&
+        chmod 644 "$tmp" && mv -f "$tmp" "$STATUS"
+}
+
+die() {
+    failed=$1
+    log "$1"
+    exit "${2:-1}"
+}
+
+[ "$(id -u)" = 0 ] || { log "muss als root laufen"; exit 2; }
+[ -x "$LIB/filin" ] || { write_status error "AirDrop-Funk fehlt ($LIB/filin)."; exit 2; }
+
+# Die erste WLAN-Karte, wenn keine vorgegeben ist.
+if [ -z "$WIFI_IFACE" ]; then
+    for d in /sys/class/net/*; do
+        [ -e "$d/phy80211" ] || continue
+        case $(basename "$d") in "$MON" | "$CELL_VIF" | "$HOST") continue ;; esac
+        WIFI_IFACE=$(basename "$d")
+        break
+    done
+fi
+[ -n "$WIFI_IFACE" ] && [ -e "/sys/class/net/$WIFI_IFACE/phy80211" ] || {
+    write_status error "Keine WLAN-Karte gefunden."
+    exit 2
+}
+
+phy=$(basename "$(readlink -f "/sys/class/net/$WIFI_IFACE/phy80211")")
+sta_mac=$(cat "/sys/class/net/$WIFI_IFACE/address")
+mkdir -p "$RUN"
+
+firewall_on() {
+    command -v nft >/dev/null || { log "nft fehlt – awdl0 ohne Paketfilter"; return 0; }
+    nft delete table inet "$NFT_TABLE" 2>/dev/null
+    nft -f - <<EOF || log "Paketfilter für awdl0 konnte nicht gesetzt werden"
+table inet $NFT_TABLE {
+    chain input {
+        type filter hook input priority filter; policy accept;
+        iifname "$HOST" ct state established,related accept
+        iifname "$HOST" udp dport 5353 accept
+        iifname "$HOST" icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert, packet-too-big } accept
+        iifname "$HOST" drop
+    }
+}
+EOF
+}
+
+restore() {
+    set +e
+    [ -n "$filin_pid" ] && kill "$filin_pid" 2>/dev/null && wait "$filin_pid" 2>/dev/null
+    ip link delete "$HOST" 2>/dev/null
+    iw dev "$MON" del 2>/dev/null
+    if [ -n "$cell" ]; then
+        iw dev "$cell" ibss leave 2>/dev/null
+        ip link set "$cell" down 2>/dev/null
+    fi
+    if [ "$converted" = 1 ]; then
+        iw dev "$WIFI_IFACE" set type managed
+        sysctl -qw "net.ipv6.conf.$WIFI_IFACE.disable_ipv6=$(cat "$RUN/ipv6" 2>/dev/null || echo 0)"
+    else
+        iw dev "$CELL_VIF" del 2>/dev/null
+    fi
+    ip link set "$WIFI_IFACE" up 2>/dev/null
+    nmcli device set "$WIFI_IFACE" managed yes >/dev/null 2>&1
+    command -v nft >/dev/null && nft delete table inet "$NFT_TABLE" 2>/dev/null
+    channel=""
+    if [ -n "$failed" ]; then
+        write_status error "$failed"
+    else
+        write_status off ""
+    fi
+    log "beendet; $WIFI_IFACE gehört wieder NetworkManager"
+}
+trap restore EXIT
+trap 'exit 0' INT TERM
+
+write_status starting "AirDrop-Funk wird eingeschaltet …"
+
+# Bluetooth: ohne den Weckruf schalten iPhones AWDL gar nicht erst ein.
+rfkill unblock bluetooth 2>/dev/null
+systemctl start bluetooth.service 2>/dev/null
+for _ in $(seq 10); do
+    if timeout 5 bluetoothctl power on 2>/dev/null | grep -q "succeeded"; then
+        bluetooth=true
+        break
+    fi
+    sleep 1
+done
+[ "$bluetooth" = true ] || log "Bluetooth lässt sich nicht einschalten – iPhones finden die Box nur mit offenem Teilen-Fenster"
+
+# Reste eines abgebrochenen Laufs.
+iw dev "$MON" del 2>/dev/null
+ip link delete "$HOST" 2>/dev/null
+iw dev "$CELL_VIF" del 2>/dev/null
+
+nmcli device set "$WIFI_IFACE" managed no >/dev/null 2>&1
+
+# Intel (iwlwifi, im Lenovo X13) kennt das Land erst nach einem Scan (LAR); bis
+# dahin sind alle 5-GHz-Kanäle "no IR". mon0 hält die Karte offen, bevor die
+# Station heruntergefahren wird, damit die Firmware das Land nicht vergisst.
+if iw phy "$phy" info 2>/dev/null | grep -Eq '5745(\.0)? MHz.*no IR' &&
+    iw phy "$phy" info 2>/dev/null | grep -Eq '5220(\.0)? MHz.*no IR'; then
+    log "5 GHz gesperrt auf $phy – Scan für das Länderkennzeichen"
+    for _ in $(seq 12); do ip link set "$WIFI_IFACE" up 2>/dev/null && break; sleep 0.25; done
+    for _ in $(seq 10); do
+        iw dev "$WIFI_IFACE" scan >/dev/null 2>&1 && break
+        sleep 0.5
+    done
+    for _ in $(seq 8); do
+        iw phy "$phy" info 2>/dev/null | grep -Eq '5745(\.0)? MHz.*no IR' || break
+        sleep 0.25
+    done
+fi
+
+mon_up=0
+if iw phy "$phy" interface add "$MON" type monitor 2>/dev/null; then
+    ip link set "$MON" address "$sta_mac"
+    if ip link set "$MON" up 2>/dev/null; then
+        mon_up=1
+        nmcli device set "$MON" managed no >/dev/null 2>&1
+    fi
+fi
+
+ip link set "$WIFI_IFACE" down
+
+# Die Ad-hoc-Zelle. Manche Intel-Karten verweigern eine zweite Schnittstelle;
+# dann wird die Station selbst zur Zelle.
+if iw phy "$phy" interface add "$CELL_VIF" type ibss 2>/dev/null; then
+    cell=$CELL_VIF
+    ip link set "$cell" address "$sta_mac"
+else
+    sysctl -n "net.ipv6.conf.$WIFI_IFACE.disable_ipv6" >"$RUN/ipv6" 2>/dev/null
+    iw dev "$WIFI_IFACE" set type ibss || die "Die WLAN-Karte kann keinen AirDrop-Funk (kein Ad-hoc-Modus)."
+    cell=$WIFI_IFACE
+    converted=1
+fi
+sysctl -qw "net.ipv6.conf.$cell.disable_ipv6=1"
+for _ in $(seq 20); do ip link set "$cell" up 2>/dev/null && break; sleep 0.25; done
+ip link set "$cell" up || die "Die WLAN-Karte ist belegt."
+
+freq=""
+width=""
+for f in $CELL_FREQS; do
+    if [ "$f" -ge 5000 ]; then widths=$CELL_WIDTHS_5GHZ; else widths=$CELL_WIDTHS_2GHZ; fi
+    for w in $widths; do
+        iw dev "$cell" ibss join airdrop "$f" "$w" fixed-freq "$AWDL_BSSID" beacon-interval 10000 2>/dev/null || continue
+        for _ in $(seq 40); do
+            iw dev "$cell" link 2>/dev/null | grep -q '^Joined IBSS' && { freq=$f; width=$w; break; }
+            sleep 0.05
+        done
+        [ -n "$freq" ] && break
+        iw dev "$cell" ibss leave 2>/dev/null
+    done
+    [ -n "$freq" ] && break
+done
+case "$freq" in
+    2437) channel=6 ;;
+    5220) channel=44 ;;
+    5745) channel=149 ;;
+    *) die "Die WLAN-Karte findet keinen freien AirDrop-Kanal." ;;
+esac
+log "Ad-hoc-Zelle $cell auf Kanal $channel ($freq MHz, $width)"
+
+if [ "$mon_up" = 0 ]; then
+    iw phy "$phy" interface add "$MON" type monitor || die "Die WLAN-Karte kann keinen Monitor-Modus."
+    ip link set "$MON" address "$sta_mac"
+    ip link set "$MON" up || die "Die WLAN-Karte kann keinen Monitor-Modus."
+    nmcli device set "$MON" managed no >/dev/null 2>&1
+fi
+nmcli device set "$cell" managed no >/dev/null 2>&1
+
+firewall_on
+
+RUST_LOG=${FILIN_LOG:-filin_rs=warn} "$LIB/filin" -i "$MON" -c "$channel" -h "$HOST" -N -F -f --no-http &
+filin_pid=$!
+
+for _ in $(seq 200); do ip link show "$HOST" >/dev/null 2>&1 && break; sleep 0.05; done
+ip link show "$HOST" >/dev/null 2>&1 || die "Der AirDrop-Funk (filin) startet nicht."
+nmcli device set "$HOST" managed no >/dev/null 2>&1
+# Keine Doppelte-Adressen-Prüfung auf awdl0: die Adresse kommt aus der eigenen MAC.
+sysctl -qw "net.ipv6.conf.$HOST.accept_dad=0"
+ll=""
+for _ in $(seq 40); do
+    ll=$(ip -6 addr show dev "$HOST" scope link 2>/dev/null | awk '/inet6/ {print $2; exit}')
+    [ -n "$ll" ] && break
+    sleep 0.05
+done
+if [ -n "$ll" ] && ip -6 addr show dev "$HOST" scope link | grep -q tentative; then
+    ip -6 addr del "$ll" dev "$HOST"
+    ip -6 addr add "$ll" dev "$HOST" scope link nodad
+fi
+
+if [ "$bluetooth" = true ]; then
+    write_status active "AirDrop ist bereit (Kanal $channel)."
+else
+    write_status active "AirDrop ist bereit, aber ohne Bluetooth: iPhones finden die Box nur, wenn dort gerade „Teilen“ offen ist."
+fi
+log "bereit auf $HOST (Kanal $channel, Bluetooth: $bluetooth)"
+
+# Lädt der Treiber nach einem Firmware-Absturz neu, verschwindet mon0, während
+# filin weiterläuft: dann beenden, systemd startet neu.
+while kill -0 "$filin_pid" 2>/dev/null; do
+    ip link show "$MON" >/dev/null 2>&1 || die "Die WLAN-Karte wurde neu gestartet."
+    sleep 2
+done
+die "Der AirDrop-Funk (filin) wurde beendet."

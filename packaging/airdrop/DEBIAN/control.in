@@ -1,0 +1,15 @@
+Package: snapstation-airdrop
+Version: @VERSION@
+Architecture: amd64
+Maintainer: SnapStation <noreply@github.com>
+Installed-Size: @SIZE@
+Depends: libc6 (>= 2.39), libgcc-s1, snapstation, bluez, iw, iproute2, jq, nftables, network-manager
+Recommends: rfkill
+Section: net
+Priority: optional
+Homepage: https://github.com/muckiseftle/FotoBox
+Description: SnapStation – Fotos per AirDrop an iPhones senden
+ Macht die WLAN-Karte der SnapStation auf Wunsch zum AirDrop-Funk (AWDL) und
+ sendet Fotos an iPhones in der Nähe. Enthält die AirDrop-Engine aus NekoDrop
+ (GPL-2.0-only, erweitert um Bluetooth unter Linux und einen Nur-Senden-Modus)
+ und die AWDL-Schicht filin aus airdropd (GPL-3.0-only). Nimmt nie Dateien an.

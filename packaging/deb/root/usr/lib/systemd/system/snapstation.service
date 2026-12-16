@@ -25,6 +25,9 @@ Environment=SNAP_UPDATE_REQUEST=/var/lib/snapstation/update-request
 # Gäste-WLAN: die Admin-Oberfläche schreibt hier hinein, snapstation-hotspot.path
 # richtet daraufhin den Hotspot mit NetworkManager ein.
 Environment=SNAP_HOTSPOT_CONFIG=/var/lib/snapstation/hotspot.json
+# AirDrop (Paket snapstation-airdrop): der Server startet diese Engine selbst,
+# nur zum Senden; den Funk dazu schaltet snapstation-hotspot ein.
+Environment=SNAP_AIRDROP_ENGINE=/usr/lib/snapstation-airdrop/nekodrop-airdrop
 EnvironmentFile=-/etc/default/snapstation
 AmbientCapabilities=CAP_NET_BIND_SERVICE
 

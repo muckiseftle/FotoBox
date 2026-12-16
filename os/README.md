@@ -39,7 +39,7 @@ die Fotobox. Beim ersten Start führt SnapStation durch die Einrichtung
 | Ausschalten | Einschaltknopf kurz drücken (fährt sauber herunter) |
 
 Das Wartungsmenü bietet: Status (Adresse, Drucker, Kamera), **WLAN
-einrichten**, **Gäste-WLAN** an/aus, **Jetzt aktualisieren**,
+einrichten**, **Gäste-WLAN / AirDrop** an/aus, **Jetzt aktualisieren**,
 automatische Updates an/aus, **Firmware-/BIOS-Updates**, Drucker automatisch
 einrichten, Anzeige drehen/vergrößern, Protokolle, Fernwartung per SSH,
 Neustart/Ausschalten.
@@ -72,11 +72,52 @@ Hinweise:
 - Technik: `snapstation-hotspot` (NetworkManager, Status mit
   `snapstation-hotspot status`), ausgelöst von `snapstation-hotspot.path`.
 
+## Fotos aufs Handy: AirDrop (Beta)
+
+Statt des Gäste-WLANs kann die Fotobox Fotos **per AirDrop direkt aufs
+iPhone** schicken – ohne WLAN-Wechsel, ohne QR-Code. Einschalten: Admin →
+**Teilen** → **AirDrop** (Name der Fotobox wählbar, z. B. „Fotobox Lisa &
+Tom“). Gäste-WLAN und AirDrop schließen sich aus; die WLAN-Karte kann nur
+eines davon.
+
+1. Der Gast stellt am iPhone ein: Einstellungen → Allgemein → AirDrop →
+   **„Für alle (10 Minuten)“**.
+2. Nach der Aufnahme tippt er im Kiosk auf **AirDrop** und wählt sein iPhone.
+3. Am iPhone „Annehmen“ – das Foto liegt in der Fotos-App.
+
+So funktioniert es: Apple-Geräte sprechen AirDrop über ein eigenes
+WLAN-Protokoll (AWDL) und werden per Bluetooth geweckt. Das Zusatzpaket
+`snapstation-airdrop` bildet beides unter Linux nach – die WLAN-Karte wird
+zur AWDL-Schnittstelle `awdl0`, Bluetooth sendet den Weckruf, und die
+AirDrop-Engine schickt das Foto. Grundlage sind die Open-Source-Projekte
+NekoDrop (Engine) und airdropd/filin (Funk), siehe `third_party/`.
+
+Grenzen (bitte vor dem Einsatz mit dem eigenen iPhone ausprobieren):
+- **Beta.** Ausgelegt für Intel-WLAN (iwlwifi, wie im X13); bisher nur in
+  virtuellen Maschinen geprüft, noch nicht mit echtem X13 und iPhone. Manche
+  Karten können den nötigen Funkbetrieb nicht oder nur auf 2,4 GHz.
+- Nur **iPhone, iPad und Mac**. Android-Handys nutzen weiter den QR-Code.
+- Das iPhone muss auf „Für alle“ stehen („Nur Kontakte“ sieht die Fotobox
+  nicht).
+- Solange AirDrop an ist, gibt es **kein Gäste-WLAN und kein WLAN für die
+  Fotobox selbst** – Updates per LAN-Kabel oder USB-Tethering.
+
+Sicherheit: Die Fotobox **sendet nur** und nimmt nie etwas an. Auf `awdl0`
+lauscht kein Dienst; eine Firewall (`nft list table inet snapstation_awdl`)
+lässt dort nur Antworten auf eigene Verbindungen und die Gerätesuche (mDNS)
+herein. Die AirDrop-Schnittstelle der Fotobox ist nur am Kiosk und für den
+Admin erreichbar, und sie verschickt nur Fotos aus dem Fotoordner.
+
+Technik: `snapstation-airdrop.service` (Status:
+`snapstation-hotspot status`, Protokoll: `journalctl -u snapstation-airdrop`),
+eingeschaltet über `snapstation-hotspot`. WLAN-Karte fest vorgeben:
+`WIFI_IFACE=wlp0s20f3` in `/etc/default/snapstation-airdrop`.
+
 ## Automatische Updates
 
 * **SnapStation** prüft nach dem Start und jede Nacht (ca. 4 Uhr) die
-  GitHub-Releases, lädt das neue `.deb`, prüft die SHA-256-Prüfsumme und
-  installiert es. In der Admin-Oberfläche installiert **„Jetzt
+  GitHub-Releases, lädt das neue `.deb` (und das AirDrop-Paket), prüft die
+  SHA-256-Prüfsummen und installiert sie. In der Admin-Oberfläche installiert **„Jetzt
   aktualisieren“** sofort – die Seite lädt danach von selbst neu.
 * **Debian-Sicherheitsupdates, Kernel und Treiber** kommen täglich über
   `unattended-upgrades`. Es wird nie automatisch neu gestartet; ein neuer
@@ -118,7 +159,9 @@ wird Standarddrucker. Feineinstellungen: im Wartungsmenü bzw.
 | `/etc/default/snapstation` | Port, Kamera, Auto-Update |
 | `/etc/default/snapstation-kiosk` | Startseite, Drehung, Ausgang, Zoom |
 | `/var/lib/snapstation/` | Fotos, Datenbank, Einstellungen (bleiben bei Updates erhalten) |
-| `/var/lib/snapstation/hotspot.json` | Gäste-WLAN (wird von der Admin-Oberfläche geschrieben) |
+| `/var/lib/snapstation/hotspot.json` | Gäste-WLAN / AirDrop (wird von der Admin-Oberfläche geschrieben) |
+| `/var/lib/snapstation/airdrop-status.json` | Zustand des AirDrop-Funks |
+| `/etc/default/snapstation-airdrop` | optional: `WIFI_IFACE`, `CELL_FREQS` für AirDrop |
 
 ## Selbst bauen
 
@@ -127,7 +170,7 @@ Benötigt Linux mit Docker (≈ 10 GB frei, 15–30 Minuten):
 ```bash
 (cd frontend && npm ci && npm run build)
 cargo build --release
-os/build.sh                       # oder: os/build.sh snapstation_X.Y.Z_amd64.deb
+os/build.sh                       # oder: os/build.sh snapstation_X.Y.Z_amd64.deb [snapstation-airdrop_X.Y.Z_amd64.deb]
 # Ergebnis: os/out/SnapStation-OS-<version>-amd64.iso
 ```
 

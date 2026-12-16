@@ -1,0 +1,817 @@
+//! AirDrop on SnapStation-OS: the booth sends a photo straight to an iPhone
+//! nearby, without the phone joining any network.
+//!
+//! The pieces come from the separate package `snapstation-airdrop` (GPL, see
+//! `third_party/`):
+//! - the root helper starts the radio (`snapstation-airdrop.service`), which
+//!   turns the WiFi card into an AWDL link `awdl0` and switches Bluetooth on;
+//! - this module runs the AirDrop engine from that package as a child process
+//!   in send-only mode and talks to it in JSON lines over stdin/stdout. It is
+//!   never linked into SnapStation.
+//!
+//! Only the kiosk on the box itself (loopback) or a logged-in admin may look
+//! for devices or send: guests in the LAN or the guest WiFi never see the
+//! names of phones nearby, and nothing can make the booth send a file that is
+//! not one of its photos.
+
+use crate::auth::AdminAuth;
+use crate::error::ApiError;
+use crate::state::AppState;
+use axum::extract::{ConnectInfo, FromRef, FromRequestParts, State};
+use axum::http::{header, request::Parts, Method, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::Json;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use snap_core::models::Photo;
+use snap_core::settings::{self, keys};
+use std::net::{IpAddr, SocketAddr};
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::{Mutex, MutexGuard, OnceLock};
+use std::time::{Duration, Instant};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::sync::{mpsc, Notify};
+
+/// Name the iPhone shows as sender when nothing else is set.
+pub const DEFAULT_NAME: &str = "Fotobox";
+/// The engine announces itself as a Mac (iPhones show a laptop icon).
+const MODEL: &str = "MacBookPro18,3";
+/// Longest name AirDrop shows (the engine refuses longer ones).
+const MAX_NAME_CHARS: usize = 63;
+/// The kiosk renews its search while the AirDrop sheet is open.
+const LOOK_LEASE: Duration = Duration::from_secs(45);
+/// A send that hears nothing for this long counts as over.
+const SEND_STALE: Duration = Duration::from_secs(300);
+const MAX_PEERS: usize = 32;
+const TICK: Duration = Duration::from_secs(2);
+
+/// The engine binary, if this is SnapStation-OS with the AirDrop package.
+fn engine_path() -> Option<PathBuf> {
+    let p: PathBuf = std::env::var_os("SNAP_AIRDROP_ENGINE")
+        .filter(|p| !p.is_empty())?
+        .into();
+    p.is_file().then_some(p)
+}
+
+/// Status the radio service writes (next to the helper config).
+fn radio_status_file() -> Option<PathBuf> {
+    let cfg: PathBuf = std::env::var_os("SNAP_HOTSPOT_CONFIG")
+        .filter(|p| !p.is_empty())?
+        .into();
+    Some(cfg.with_file_name("airdrop-status.json"))
+}
+
+/// Whether AirDrop can be offered at all: the OS helper and the engine exist.
+pub fn available() -> bool {
+    radio_status_file().is_some() && engine_path().is_some()
+}
+
+/// Forget the radio's last state when the admin changes the mode, so the
+/// next state shown is the radio's answer to the new settings.
+pub(crate) async fn clear_radio_status() {
+    if let Some(f) = radio_status_file() {
+        let _ = tokio::fs::remove_file(f).await;
+    }
+}
+
+/// Validate the sender name the iPhone shows.
+pub(crate) fn valid_name(name: &str) -> Result<String, ApiError> {
+    let n = name.trim();
+    if n.is_empty() || n.chars().count() > MAX_NAME_CHARS {
+        return Err(ApiError::bad_request(format!(
+            "Der AirDrop-Name muss 1 bis {MAX_NAME_CHARS} Zeichen lang sein."
+        )));
+    }
+    if n.chars()
+        .any(|c| c.is_control() || matches!(c, '/' | '\\' | ':'))
+    {
+        return Err(ApiError::bad_request(
+            "Der AirDrop-Name enthält ungültige Zeichen.",
+        ));
+    }
+    Ok(n.to_string())
+}
+
+pub(crate) struct Stored {
+    pub enabled: bool,
+    pub name: String,
+}
+
+pub(crate) async fn load(st: &AppState) -> Result<Stored, ApiError> {
+    Ok(Stored {
+        enabled: settings::get_or(&st.db, keys::AIRDROP_ENABLED, "false").await? == "true",
+        name: settings::get_or(&st.db, keys::AIRDROP_NAME, DEFAULT_NAME).await?,
+    })
+}
+
+// ---- Engine state ------------------------------------------------------------
+
+#[derive(Clone, Serialize)]
+struct Peer {
+    id: String,
+    name: String,
+    /// `phone`, `tablet` or `computer` (for the icon).
+    kind: &'static str,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Sending {
+    id: String,
+    peer: String,
+    peer_name: String,
+    /// asking → sending → finishing → sent | declined | refused | failed | cancelled
+    state: String,
+    done: u64,
+    total: u64,
+    reason: String,
+    #[serde(skip)]
+    updated: Option<Instant>,
+}
+
+impl Sending {
+    fn busy(&self, now: Instant) -> bool {
+        matches!(self.state.as_str(), "asking" | "sending" | "finishing")
+            && self
+                .updated
+                .is_some_and(|t| now.duration_since(t) < SEND_STALE)
+    }
+}
+
+#[derive(Default)]
+struct Engine {
+    tx: Option<mpsc::UnboundedSender<String>>,
+    /// Counts engine starts; events of an older process are ignored.
+    generation: u64,
+    running: bool,
+    link: bool,
+    looking: bool,
+    beacon: Option<bool>,
+    beacon_why: String,
+    look_until: Option<Instant>,
+    peers: Vec<Peer>,
+    send: Option<Sending>,
+    error: String,
+    next_send: u64,
+}
+
+static ENGINE: Mutex<Engine> = Mutex::new(Engine {
+    tx: None,
+    generation: 0,
+    running: false,
+    link: false,
+    looking: false,
+    beacon: None,
+    beacon_why: String::new(),
+    look_until: None,
+    peers: Vec::new(),
+    send: None,
+    error: String::new(),
+    next_send: 1,
+});
+
+fn engine() -> MutexGuard<'static, Engine> {
+    ENGINE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn wake() -> &'static Notify {
+    static WAKE: OnceLock<Notify> = OnceLock::new();
+    WAKE.get_or_init(Notify::new)
+}
+
+/// Let the supervisor react to new settings right away.
+pub(crate) fn settings_changed() {
+    wake().notify_one();
+}
+
+fn kind_of(model: &str) -> &'static str {
+    if model.starts_with("iPhone") || model.starts_with("iPod") {
+        "phone"
+    } else if model.starts_with("iPad") {
+        "tablet"
+    } else {
+        "computer"
+    }
+}
+
+fn clip(s: &str, n: usize) -> String {
+    s.chars().take(n).collect()
+}
+
+impl Engine {
+    fn command(&self, v: Value) -> bool {
+        self.tx
+            .as_ref()
+            .is_some_and(|tx| tx.send(v.to_string()).is_ok())
+    }
+
+    fn started(&mut self, tx: mpsc::UnboundedSender<String>) -> u64 {
+        self.generation += 1;
+        self.tx = Some(tx);
+        self.running = false;
+        self.link = false;
+        self.looking = false;
+        self.beacon = None;
+        self.peers.clear();
+        self.error.clear();
+        // The kiosk may still have its sheet open: search again.
+        if self.look_until.is_some() {
+            self.command(json!({"do": "look", "on": true}));
+        }
+        self.generation
+    }
+
+    fn stopped(&mut self, generation: u64, why: &str) {
+        if generation != self.generation {
+            return;
+        }
+        self.tx = None;
+        self.running = false;
+        self.link = false;
+        self.looking = false;
+        self.peers.clear();
+        if let Some(s) = self.send.as_mut().filter(|s| s.busy(Instant::now())) {
+            s.state = "failed".into();
+            s.reason = "engine".into();
+            s.updated = Some(Instant::now());
+        }
+        if !why.is_empty() {
+            self.error = why.to_string();
+        }
+    }
+
+    fn event(&mut self, generation: u64, v: &Value) {
+        if generation != self.generation {
+            return;
+        }
+        let s = |k: &str| v.get(k).and_then(Value::as_str).unwrap_or_default();
+        match s("event") {
+            "ready" => {
+                self.running = true;
+                self.error.clear();
+            }
+            "link" => {
+                self.link = v.get("up").and_then(Value::as_bool).unwrap_or(false);
+                if !self.link {
+                    self.peers.clear();
+                }
+            }
+            "looking" => {
+                self.looking = v.get("on").and_then(Value::as_bool).unwrap_or(false);
+                if self.looking {
+                    self.beacon = v.get("beacon").and_then(Value::as_bool);
+                    self.beacon_why = clip(s("why"), 200);
+                } else {
+                    self.peers.clear();
+                }
+            }
+            "peer" => {
+                let id = s("id");
+                if id.is_empty() {
+                    return;
+                }
+                let peer = Peer {
+                    id: clip(id, 128),
+                    name: clip(s("name"), 64),
+                    kind: kind_of(s("model")),
+                };
+                if let Some(p) = self.peers.iter_mut().find(|p| p.id == peer.id) {
+                    *p = peer;
+                } else if self.peers.len() < MAX_PEERS {
+                    self.peers.push(peer);
+                }
+            }
+            "peer_gone" => {
+                let id = s("id");
+                self.peers.retain(|p| p.id != id);
+            }
+            "send" => {
+                let Some(cur) = self.send.as_mut().filter(|c| c.id == s("id")) else {
+                    return;
+                };
+                cur.state = clip(s("state"), 20);
+                if let Some(d) = v.get("done").and_then(Value::as_u64) {
+                    cur.done = d;
+                }
+                if let Some(t) = v.get("total").and_then(Value::as_u64) {
+                    cur.total = t;
+                }
+                cur.reason = clip(s("reason"), 60);
+                cur.updated = Some(Instant::now());
+            }
+            "error" | "fatal" => {
+                self.error = clip(&format!("{} {}", s("reason"), s("detail")), 200)
+                    .trim()
+                    .to_string();
+                tracing::warn!("AirDrop-Engine: {}", self.error);
+            }
+            _ => {}
+        }
+    }
+
+    /// Stop searching once the kiosk stopped renewing (sheet closed, crash).
+    fn expire_look(&mut self, now: Instant) {
+        let sending = self.send.as_ref().is_some_and(|s| s.busy(now));
+        if sending {
+            self.look_until = Some(now + LOOK_LEASE);
+        }
+        if self.look_until.is_some_and(|t| now >= t) {
+            self.look_until = None;
+            self.command(json!({"do": "look", "on": false}));
+        }
+    }
+}
+
+// ---- Supervisor ----------------------------------------------------------------
+
+struct Child {
+    process: tokio::process::Child,
+    generation: u64,
+    name: String,
+    since: Instant,
+}
+
+fn spawn(path: &Path, data_dir: &Path, name: &str) -> std::io::Result<Child> {
+    let dir = data_dir.join("airdrop");
+    let keys = dir.join("keys");
+    // Send-only: nothing ever arrives, but the engine wants a folder.
+    let inbox = dir.join("inbox");
+    std::fs::create_dir_all(&keys)?;
+    std::fs::create_dir_all(&inbox)?;
+    let mut process = tokio::process::Command::new(path)
+        .arg("--send-only")
+        .args(["--name", name, "--model", MODEL, "--iface", "awdl0"])
+        .arg("--outdir")
+        .arg(&inbox)
+        .arg("--keys")
+        .arg(&keys)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .kill_on_drop(true)
+        .spawn()?;
+    let mut stdin = process.stdin.take().expect("piped stdin");
+    let stdout = process.stdout.take().expect("piped stdout");
+    let (tx, mut rx) = mpsc::unbounded_channel::<String>();
+    let generation = engine().started(tx);
+
+    tokio::spawn(async move {
+        while let Some(line) = rx.recv().await {
+            let mut buf = line.into_bytes();
+            buf.push(b'\n');
+            if stdin.write_all(&buf).await.is_err() || stdin.flush().await.is_err() {
+                break;
+            }
+        }
+    });
+    tokio::spawn(async move {
+        let mut lines = BufReader::new(stdout).lines();
+        while let Ok(Some(line)) = lines.next_line().await {
+            if let Ok(v) = serde_json::from_str::<Value>(&line) {
+                engine().event(generation, &v);
+            }
+        }
+        engine().stopped(generation, "");
+    });
+    tracing::info!("AirDrop-Engine gestartet ({})", path.display());
+    Ok(Child {
+        process,
+        generation,
+        name: name.to_string(),
+        since: Instant::now(),
+    })
+}
+
+async fn stop(mut child: Child) {
+    engine().command(json!({"do": "quit"}));
+    if tokio::time::timeout(Duration::from_secs(3), child.process.wait())
+        .await
+        .is_err()
+    {
+        let _ = child.process.kill().await;
+    }
+    engine().stopped(child.generation, "");
+}
+
+/// Runs for the life of the server: keeps the engine running exactly while
+/// AirDrop is switched on, restarts it after a crash (with backoff) and ends
+/// searches the kiosk no longer asks for.
+pub async fn supervise(st: AppState) {
+    let Some(path) = engine_path() else {
+        return;
+    };
+    let mut child: Option<Child> = None;
+    let mut backoff = Duration::from_secs(2);
+    let mut next_start = Instant::now();
+    loop {
+        let now = Instant::now();
+        let wanted = match load(&st).await {
+            Ok(s) if s.enabled && radio_status_file().is_some() => Some(s.name),
+            _ => None,
+        };
+
+        if let Some(c) = child.as_mut() {
+            if let Ok(Some(status)) = c.process.try_wait() {
+                tracing::warn!("AirDrop-Engine beendet: {status}");
+                let gen = c.generation;
+                if c.since.elapsed() > Duration::from_secs(60) {
+                    backoff = Duration::from_secs(2);
+                }
+                child = None;
+                engine().stopped(gen, "Die AirDrop-Engine wurde beendet.");
+                next_start = now + backoff;
+                backoff = (backoff * 2).min(Duration::from_secs(60));
+            }
+        }
+        // A new sender name needs a restart.
+        let restart = matches!((&child, &wanted), (Some(c), Some(n)) if &c.name != n);
+        if wanted.is_none() || restart {
+            if let Some(c) = child.take() {
+                stop(c).await;
+            }
+            if wanted.is_none() {
+                let mut e = engine();
+                e.look_until = None;
+                e.error.clear();
+            }
+        }
+        if let (None, Some(name)) = (&child, &wanted) {
+            if now >= next_start {
+                match spawn(&path, &st.config.data_dir, name) {
+                    Ok(c) => child = Some(c),
+                    Err(e) => {
+                        tracing::warn!("AirDrop-Engine startet nicht: {e}");
+                        engine().error = format!("Die AirDrop-Engine startet nicht: {e}");
+                        next_start = now + backoff;
+                        backoff = (backoff * 2).min(Duration::from_secs(60));
+                    }
+                }
+            }
+        }
+        engine().expire_look(Instant::now());
+
+        tokio::select! {
+            _ = tokio::time::sleep(TICK) => {}
+            _ = wake().notified() => {}
+        }
+    }
+}
+
+// ---- Access ------------------------------------------------------------------
+
+fn is_loopback(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => v4.is_loopback(),
+        IpAddr::V6(v6) => {
+            v6.is_loopback() || v6.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback())
+        }
+    }
+}
+
+/// Admits the kiosk on the box itself (loopback) or a logged-in admin. Like
+/// [`AdminAuth`], changes need the header only the app's own `fetch()` sets.
+pub struct LocalOrAdmin;
+
+impl<S> FromRequestParts<S> for LocalOrAdmin
+where
+    AppState: FromRef<S>,
+    S: Send + Sync,
+{
+    type Rejection = Response;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
+        let local = parts
+            .extensions
+            .get::<ConnectInfo<SocketAddr>>()
+            .is_some_and(|c| is_loopback(c.0.ip()));
+        if !local {
+            return AdminAuth::from_request_parts(parts, state)
+                .await
+                .map(|_| LocalOrAdmin);
+        }
+        let safe = matches!(parts.method, Method::GET | Method::HEAD);
+        if !safe && !parts.headers.contains_key("x-requested-with") {
+            return Err((
+                StatusCode::FORBIDDEN,
+                Json(json!({ "error": "CSRF-Schutz: ungültige Anfrage" })),
+            )
+                .into_response());
+        }
+        Ok(LocalOrAdmin)
+    }
+}
+
+// ---- API -----------------------------------------------------------------------
+
+#[derive(Deserialize, Default)]
+struct RadioStatus {
+    #[serde(default)]
+    state: String,
+    #[serde(default)]
+    message: String,
+    #[serde(default)]
+    bluetooth: Option<bool>,
+}
+
+async fn radio_status() -> Option<RadioStatus> {
+    let bytes = tokio::fs::read(radio_status_file()?).await.ok()?;
+    Some(serde_json::from_slice(&bytes).unwrap_or_default())
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AirdropStatus {
+    /// SnapStation-OS with the AirDrop package installed.
+    available: bool,
+    enabled: bool,
+    name: String,
+    /// `unavailable`, `off`, `starting`, `ready` or `error`.
+    state: String,
+    message: String,
+    /// Whether iPhones get woken up (Bluetooth works); `None` = not known yet.
+    bluetooth: Option<bool>,
+    looking: bool,
+    peers: Vec<Peer>,
+    send: Option<Sending>,
+}
+
+/// State of AirDrop for the kiosk (on the box) and the admin page.
+pub async fn status(_who: LocalOrAdmin, State(st): State<AppState>) -> Result<Response, ApiError> {
+    let stored = load(&st).await?;
+    let available = available();
+    let radio = radio_status().await;
+    let e = engine();
+    let (state, message) = if !available {
+        (
+            "unavailable",
+            "AirDrop gibt es nur auf dem SnapStation-OS (Paket snapstation-airdrop).".to_string(),
+        )
+    } else if !stored.enabled {
+        ("off", String::new())
+    } else {
+        match radio.as_ref().map(|r| r.state.as_str()) {
+            Some("error") => (
+                "error",
+                radio
+                    .as_ref()
+                    .map(|r| r.message.clone())
+                    .unwrap_or_default(),
+            ),
+            Some("off") => (
+                "error",
+                "Der AirDrop-Funk ist aus (Wartungsmenü?). Speichern schaltet ihn wieder ein."
+                    .to_string(),
+            ),
+            Some("active") if e.running && e.link => (
+                "ready",
+                radio
+                    .as_ref()
+                    .map(|r| r.message.clone())
+                    .unwrap_or_default(),
+            ),
+            Some("active") if !e.error.is_empty() => ("error", e.error.clone()),
+            _ => ("starting", "AirDrop wird eingeschaltet …".to_string()),
+        }
+    };
+    let bluetooth = match (e.looking, e.beacon) {
+        (true, Some(b)) => Some(b),
+        _ => radio.as_ref().and_then(|r| r.bluetooth),
+    };
+    let ready = state == "ready";
+    let body = AirdropStatus {
+        available,
+        enabled: stored.enabled,
+        name: stored.name,
+        state: state.to_string(),
+        message,
+        bluetooth,
+        looking: ready && e.looking,
+        peers: if ready { e.peers.clone() } else { Vec::new() },
+        send: e.send.clone(),
+    };
+    drop(e);
+    Ok(([(header::CACHE_CONTROL, "no-store")], Json(body)).into_response())
+}
+
+#[derive(Deserialize)]
+pub struct LookReq {
+    on: bool,
+}
+
+/// The kiosk's AirDrop sheet opens (and renews this while open) or closes.
+pub async fn look(_who: LocalOrAdmin, Json(req): Json<LookReq>) -> Json<Value> {
+    let mut e = engine();
+    if req.on {
+        let fresh = e.look_until.is_none();
+        e.look_until = Some(Instant::now() + LOOK_LEASE);
+        if fresh || !e.looking {
+            e.command(json!({"do": "look", "on": true}));
+        }
+    } else if e.look_until.take().is_some() {
+        e.command(json!({"do": "look", "on": false}));
+    }
+    Json(json!({ "ok": true }))
+}
+
+#[derive(Deserialize)]
+pub struct SendReq {
+    token: String,
+    peer: String,
+}
+
+/// Send one of the booth's photos to a device nearby.
+pub async fn send(
+    _who: LocalOrAdmin,
+    State(st): State<AppState>,
+    Json(req): Json<SendReq>,
+) -> Result<Json<Value>, ApiError> {
+    if !load(&st).await?.enabled {
+        return Err(ApiError::new(StatusCode::CONFLICT, "AirDrop ist aus."));
+    }
+    let photo = Photo::by_token(&st.db, &req.token).await?;
+    let file = photo_file(&st.config.photos_dir, &photo.original_path)
+        .await
+        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "Bilddatei fehlt"))?;
+
+    let now = Instant::now();
+    let mut e = engine();
+    if !(e.running && e.link) {
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "AirDrop ist gerade nicht bereit.",
+        ));
+    }
+    if e.send.as_ref().is_some_and(|s| s.busy(now)) {
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "Es wird gerade schon ein Foto gesendet.",
+        ));
+    }
+    let Some(peer) = e.peers.iter().find(|p| p.id == req.peer).cloned() else {
+        return Err(ApiError::new(
+            StatusCode::NOT_FOUND,
+            "Das Gerät ist nicht mehr in der Nähe.",
+        ));
+    };
+    let id = format!("s{}", e.next_send);
+    e.next_send += 1;
+    e.send = Some(Sending {
+        id: id.clone(),
+        peer: peer.id.clone(),
+        peer_name: peer.name,
+        state: "asking".into(),
+        done: 0,
+        total: 0,
+        reason: String::new(),
+        updated: Some(now),
+    });
+    let sent = e.command(json!({
+        "do": "send", "id": id, "peer": peer.id, "files": [file.to_string_lossy()],
+    }));
+    if !sent {
+        e.send = None;
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "AirDrop ist gerade nicht bereit.",
+        ));
+    }
+    Ok(Json(json!({ "id": id })))
+}
+
+/// Stop the running send (the guest changed their mind).
+pub async fn cancel(_who: LocalOrAdmin) -> Json<Value> {
+    let e = engine();
+    if let Some(s) = e.send.as_ref().filter(|s| s.busy(Instant::now())) {
+        e.command(json!({"do": "cancel", "id": s.id}));
+    }
+    Json(json!({ "ok": true }))
+}
+
+/// The photo on disk, only if it really lies inside the photo folder.
+async fn photo_file(photos_dir: &Path, relative: &str) -> Option<PathBuf> {
+    let root = tokio::fs::canonicalize(photos_dir).await.ok()?;
+    let file = tokio::fs::canonicalize(photos_dir.join(relative))
+        .await
+        .ok()?;
+    (file.starts_with(&root) && file.is_file()).then_some(file)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fresh() -> Engine {
+        Engine {
+            next_send: 1,
+            ..Engine::default()
+        }
+    }
+
+    #[test]
+    fn names_are_checked() {
+        assert_eq!(
+            valid_name("  Hochzeit Anna & Ben ").ok().as_deref(),
+            Some("Hochzeit Anna & Ben")
+        );
+        assert!(valid_name("").is_err());
+        assert!(valid_name("a/b").is_err());
+        assert!(valid_name("zeile\numbruch").is_err());
+        assert!(valid_name(&"x".repeat(64)).is_err());
+        assert!(valid_name(&"ü".repeat(63)).is_ok());
+    }
+
+    #[test]
+    fn loopback_only() {
+        assert!(is_loopback("127.0.0.1".parse().unwrap()));
+        assert!(is_loopback("::1".parse().unwrap()));
+        assert!(is_loopback("::ffff:127.0.0.1".parse().unwrap()));
+        assert!(!is_loopback("10.42.0.7".parse().unwrap()));
+        assert!(!is_loopback("192.168.1.20".parse().unwrap()));
+    }
+
+    #[test]
+    fn engine_events_build_the_peer_list_and_send_state() {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let mut e = fresh();
+        let gen = e.started(tx);
+        for line in [
+            r#"{"event":"ready","name":"Fotobox"}"#,
+            r#"{"event":"link","up":true}"#,
+            r#"{"event":"looking","on":true,"beacon":true,"why":""}"#,
+            r#"{"event":"peer","id":"fe80::1.awdl","name":"Annas iPhone","model":"iPhone15,2"}"#,
+            r#"{"event":"peer","id":"fe80::2.awdl","name":"Bens iPad","model":"iPad13,1"}"#,
+            r#"{"event":"peer_gone","id":"fe80::2.awdl"}"#,
+        ] {
+            e.event(gen, &serde_json::from_str(line).unwrap());
+        }
+        assert!(e.running && e.link && e.looking);
+        assert_eq!(e.beacon, Some(true));
+        assert_eq!(e.peers.len(), 1);
+        assert_eq!(e.peers[0].kind, "phone");
+
+        // Events of an older engine process change nothing.
+        e.event(gen - 1, &json!({"event": "link", "up": false}));
+        assert!(e.link);
+
+        e.send = Some(Sending {
+            id: "s1".into(),
+            peer: "fe80::1.awdl".into(),
+            peer_name: "Annas iPhone".into(),
+            state: "asking".into(),
+            done: 0,
+            total: 0,
+            reason: String::new(),
+            updated: Some(Instant::now()),
+        });
+        e.event(
+            gen,
+            &json!({"event": "send", "id": "s1", "state": "sending", "done": 10, "total": 90}),
+        );
+        assert!(e.send.as_ref().unwrap().busy(Instant::now()));
+        e.event(
+            gen,
+            &json!({"event": "send", "id": "s1", "state": "sent", "done": 90, "total": 90}),
+        );
+        let s = e.send.as_ref().unwrap();
+        assert_eq!((s.state.as_str(), s.done), ("sent", 90));
+        assert!(!s.busy(Instant::now()));
+
+        // The kiosk stopped renewing: the search ends.
+        e.look_until = Some(Instant::now());
+        e.expire_look(Instant::now() + Duration::from_secs(1));
+        assert!(e.look_until.is_none());
+        assert_eq!(rx.try_recv().unwrap(), r#"{"do":"look","on":false}"#);
+
+        // The engine dies mid-send: the send fails, the list empties.
+        e.send.as_mut().unwrap().state = "sending".into();
+        e.stopped(gen, "weg");
+        assert!(e.peers.is_empty() && !e.running);
+        assert_eq!(e.send.as_ref().unwrap().state, "failed");
+    }
+
+    #[test]
+    fn peer_list_is_bounded() {
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let mut e = fresh();
+        let gen = e.started(tx);
+        for i in 0..100 {
+            e.event(gen, &json!({"event": "peer", "id": format!("p{i}"), "name": "x".repeat(500), "model": "iPhone1,1"}));
+        }
+        assert_eq!(e.peers.len(), MAX_PEERS);
+        assert_eq!(e.peers[0].name.chars().count(), 64);
+    }
+
+    #[tokio::test]
+    async fn only_files_inside_the_photo_folder_are_sent() {
+        let dir = std::env::temp_dir().join(format!("snap-airdrop-{}", std::process::id()));
+        let photos = dir.join("photos");
+        std::fs::create_dir_all(&photos).unwrap();
+        std::fs::write(photos.join("a.jpg"), b"x").unwrap();
+        std::fs::write(dir.join("secret.txt"), b"x").unwrap();
+        assert!(photo_file(&photos, "a.jpg").await.is_some());
+        assert!(photo_file(&photos, "../secret.txt").await.is_none());
+        assert!(photo_file(&photos, "missing.jpg").await.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

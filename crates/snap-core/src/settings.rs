@@ -83,6 +83,12 @@ pub mod keys {
     /// WPA2 password of the guest WiFi (empty = open network).
     pub const HOTSPOT_PASSWORD: &str = "hotspot_password";
 
+    // AirDrop (SnapStation-OS with the snapstation-airdrop package).
+    /// `"true"` when the WiFi card does AirDrop (excludes the guest WiFi).
+    pub const AIRDROP_ENABLED: &str = "airdrop_enabled";
+    /// Sender name the iPhones show.
+    pub const AIRDROP_NAME: &str = "airdrop_name";
+
     // Collage / multi-shot.
     /// Allow guests to take a multi-shot collage.
     pub const COLLAGE_ENABLED: &str = "collage_enabled";

@@ -1,0 +1,259 @@
+diff --git upstream/nekodrop-airdrop/Cargo.toml nekodrop-airdrop/crates/nekodrop-airdrop/Cargo.toml
+index 1ae5754..b5a1b49 100644
+--- upstream/nekodrop-airdrop/Cargo.toml
++++ nekodrop-airdrop/crates/nekodrop-airdrop/Cargo.toml
+@@ -29,6 +29,9 @@ socket2 = { version = "0.5", features = ["all"] }
+ log = "0.4"
+ libc = "0.2"
+ 
++[target.'cfg(target_os = "linux")'.dependencies]
++zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
++
+ [target.'cfg(windows)'.dependencies]
+ windows = { version = "0.58", features = [
+     "Devices_Bluetooth",
+diff --git upstream/nekodrop-airdrop/src/beacon.rs nekodrop-airdrop/crates/nekodrop-airdrop/src/beacon.rs
+index b0299b0..2a89ffc 100644
+--- upstream/nekodrop-airdrop/src/beacon.rs
++++ nekodrop-airdrop/crates/nekodrop-airdrop/src/beacon.rs
+@@ -1,7 +1,8 @@
+ // SPDX-License-Identifier: GPL-2.0-only
+ //! The Bluetooth advertisement that makes Apple devices nearby turn AWDL on
+-//! and announce AirDrop. Sent in-process through WinRT (the old engine started
+-//! Windows PowerShell and compiled C# for it on every start).
++//! and announce AirDrop. Sent in-process through WinRT on Windows (the old
++//! engine started Windows PowerShell and compiled C# for it on every start) and
++//! through BlueZ on Linux.
+ //!
+ //! One publisher serves the whole process. Users take a handle with a role:
+ //! "looking" (the send window is open) or "standby" (receiving). `repulse`
+@@ -255,10 +256,157 @@ fn start(hashes: &Option<String>) -> Result<Box<dyn Publisher>, String> {
+     win::start(hashes).map(|w| Box::new(w) as Box<dyn Publisher>)
+ }
+ 
+-#[cfg(not(windows))]
++/// Linux: the advertisement goes through BlueZ over the system bus, so the
++/// engine needs no root, only a user in the `bluetooth` group. BlueZ asks the
++/// object served here for its properties and sends it as a non-connectable
++/// legacy advertisement ("broadcast", no Flags field).
++#[cfg(target_os = "linux")]
++mod bluez {
++    use super::*;
++    use std::collections::HashMap;
++    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
++    use zbus::blocking::{connection, Connection, Proxy};
++    use zbus::zvariant::{ObjectPath, OwnedObjectPath, OwnedValue, Value};
++
++    /// How often the beacon goes out (BlueZ takes milliseconds; legacy
++    /// non-connectable advertising may not go below 100 ms on older controllers).
++    const INTERVAL_MS: u32 = 100;
++    const MANAGER: &str = "org.bluez.LEAdvertisingManager1";
++    static NEXT: AtomicU32 = AtomicU32::new(1);
++
++    struct Advert {
++        data: Vec<u8>,
++        alive: Arc<AtomicBool>,
++    }
++
++    #[zbus::interface(name = "org.bluez.LEAdvertisement1")]
++    impl Advert {
++        /// BlueZ dropped the advertisement (adapter off or removed).
++        fn release(&self) {
++            self.alive.store(false, Ordering::Release);
++        }
++        #[zbus(property, name = "Type")]
++        fn kind(&self) -> String {
++            "broadcast".into()
++        }
++        #[zbus(property)]
++        fn manufacturer_data(&self) -> HashMap<u16, OwnedValue> {
++            let mut m = HashMap::new();
++            if let Ok(v) = OwnedValue::try_from(Value::from(self.data.clone())) {
++                m.insert(APPLE_COMPANY_ID, v);
++            }
++            m
++        }
++        #[zbus(property)]
++        fn min_interval(&self) -> u32 {
++            INTERVAL_MS
++        }
++        #[zbus(property)]
++        fn max_interval(&self) -> u32 {
++            INTERVAL_MS
++        }
++    }
++
++    pub struct Bluez {
++        conn: Connection,
++        adapter: OwnedObjectPath,
++        path: OwnedObjectPath,
++        alive: Arc<AtomicBool>,
++    }
++
++    impl Publisher for Bluez {
++        fn started(&self) -> bool {
++            self.alive.load(Ordering::Acquire)
++        }
++        fn stop(&self) {
++            self.alive.store(false, Ordering::Release);
++            if let Ok(m) = Proxy::new(&self.conn, "org.bluez", self.adapter.as_str(), MANAGER) {
++                let _: Result<(), _> = m.call("UnregisterAdvertisement", &(ObjectPath::from(&self.path),));
++            }
++        }
++    }
++
++    /// The first adapter that can advertise, preferring one that is powered.
++    fn adapter(conn: &Connection) -> Result<OwnedObjectPath, String> {
++        type Objects = HashMap<OwnedObjectPath, HashMap<String, HashMap<String, OwnedValue>>>;
++        let om = Proxy::new(conn, "org.bluez", "/", "org.freedesktop.DBus.ObjectManager").map_err(|e| e.to_string())?;
++        let objects: Objects = om.call("GetManagedObjects", &()).map_err(|e| format!("BlueZ not reachable: {e}"))?;
++        let mut found: Vec<(bool, OwnedObjectPath)> = objects
++            .into_iter()
++            .filter(|(_, ifs)| ifs.contains_key(MANAGER))
++            .map(|(p, ifs)| {
++                let powered = ifs
++                    .get("org.bluez.Adapter1")
++                    .and_then(|a| a.get("Powered"))
++                    .and_then(|v| bool::try_from(v).ok())
++                    .unwrap_or(false);
++                (powered, p)
++            })
++            .collect();
++        found.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.as_str().cmp(b.1.as_str())));
++        found.into_iter().next().map(|(_, p)| p).ok_or_else(|| "no Bluetooth adapter that can advertise".to_string())
++    }
++
++    pub fn start(hashes: &Option<String>) -> Result<Bluez, String> {
++        let alive = Arc::new(AtomicBool::new(false));
++        let path = format!("/org/nekodrop/airdrop/beacon{}", NEXT.fetch_add(1, Ordering::Relaxed));
++        let path = OwnedObjectPath::try_from(path).map_err(|e| e.to_string())?;
++        let advert = Advert { data: payload(hashes), alive: alive.clone() };
++        let conn = connection::Builder::system()
++            .and_then(|b| b.serve_at(path.as_str(), advert))
++            .and_then(|b| b.build())
++            .map_err(|e| format!("system bus: {e}"))?;
++        let adapter = adapter(&conn)?;
++        let registered = {
++            let manager = Proxy::new(&conn, "org.bluez", adapter.as_str(), MANAGER).map_err(|e| e.to_string())?;
++            let options: HashMap<&str, Value> = HashMap::new();
++            let mut last = String::new();
++            let mut ok = false;
++            for attempt in 1..=START_TRIES {
++                match manager.call::<_, _, ()>("RegisterAdvertisement", &(ObjectPath::from(&path), &options)) {
++                    Ok(()) => {
++                        ok = true;
++                        break;
++                    }
++                    Err(e) => last = e.to_string(),
++                }
++                if attempt < START_TRIES {
++                    std::thread::sleep(Duration::from_secs(1));
++                }
++            }
++            if ok { Ok(()) } else { Err(last) }
++        };
++        match registered {
++            Ok(()) => {
++                alive.store(true, Ordering::Release);
++                Ok(Bluez { conn, adapter, path, alive })
++            }
++            Err(last) => Err(format!("BlueZ refused the advertisement on {}: {last}", adapter.as_str())),
++        }
++    }
++
++    #[cfg(test)]
++    mod tests {
++        use super::*;
++
++        #[test]
++        fn the_advertisement_fits_a_legacy_packet() {
++            // length, type 0xFF, company id, payload
++            let ad = 1 + 1 + 2 + payload(&None).len();
++            assert!(ad <= 31, "{ad} bytes");
++        }
++    }
++}
++
++#[cfg(target_os = "linux")]
++fn start(hashes: &Option<String>) -> Result<Box<dyn Publisher>, String> {
++    bluez::start(hashes).map(|b| Box::new(b) as Box<dyn Publisher>)
++}
++
++#[cfg(not(any(windows, target_os = "linux")))]
+ fn start(hashes: &Option<String>) -> Result<Box<dyn Publisher>, String> {
+     let _ = payload(hashes);
+-    Err("Bluetooth advertising needs Windows".into())
++    Err("Bluetooth advertising needs Windows or Linux with BlueZ".into())
+ }
+ 
+ fn run(rx: Receiver<Cmd>, ready: Sender<String>, looking: bool, standby_s: u64, hashes: Option<String>) {
+diff --git upstream/nekodrop-airdrop/src/cli.rs nekodrop-airdrop/crates/nekodrop-airdrop/src/cli.rs
+index 869b4ae..214d1b1 100644
+--- upstream/nekodrop-airdrop/src/cli.rs
++++ nekodrop-airdrop/crates/nekodrop-airdrop/src/cli.rs
+@@ -37,6 +37,8 @@ struct Args {
+     loopback: bool,
+     peers: HashMap<String, (Ipv6Addr, u16)>,
+     trace: bool,
++    /// Only send: no receiver listens, nothing is announced, nothing comes in.
++    send_only: bool,
+ }
+ 
+ fn default_host_name() -> String {
+@@ -88,6 +90,7 @@ fn parse_args(raw_args: &[String]) -> Result<ParseOutcome, String> {
+     let mut loopback = false;
+     let mut peers = HashMap::new();
+     let mut trace = false;
++    let mut send_only = false;
+ 
+     let mut it = raw_args.iter();
+     while let Some(arg) = it.next() {
+@@ -121,9 +124,10 @@ fn parse_args(raw_args: &[String]) -> Result<ParseOutcome, String> {
+                 peers.insert(k, v);
+             }
+             "--trace" => trace = true,
++            "--send-only" => send_only = true,
+             "-h" | "--help" => {
+                 println!(
+-                    "Usage: nekodrop-airdrop [--name NAME] [--model MODEL] [--outdir DIR] [--take-all] [--max-receive-percent N] [--iface IFACE] [--port PORT] [--flags FLAGS] [--keys DIR] [--loopback] [--peer [ADDR]:PORT] [--trace]"
++                    "Usage: nekodrop-airdrop [--name NAME] [--model MODEL] [--outdir DIR] [--take-all] [--max-receive-percent N] [--iface IFACE] [--port PORT] [--flags FLAGS] [--keys DIR] [--loopback] [--peer [ADDR]:PORT] [--trace] [--send-only]"
+                 );
+                 return Ok(ParseOutcome::Help);
+             }
+@@ -145,6 +149,7 @@ fn parse_args(raw_args: &[String]) -> Result<ParseOutcome, String> {
+         loopback,
+         peers,
+         trace,
++        send_only,
+     }))
+ }
+ 
+@@ -301,6 +306,7 @@ async fn run_async(raw_args: Vec<String>) -> ExitCode {
+         let scope_cell = scope_cell.clone();
+         let iface = args.iface.clone();
+         let loopback = args.loopback;
++        let send_only = args.send_only;
+         tokio::spawn(async move {
+             let mut current: Option<(u32, Ipv6Addr)> = None;
+             let mut next_bind = Instant::now();
+@@ -332,7 +338,7 @@ async fn run_async(raw_args: Vec<String>) -> ExitCode {
+                 }
+                 if let Some((idx, addr)) = found {
+                     let is_active = receiving.lock().await.active();
+-                    if !is_active && Instant::now() >= next_bind {
++                    if !send_only && !is_active && Instant::now() >= next_bind {
+                         next_bind = Instant::now() + BIND_RETRY;
+                         receiving.lock().await.start(idx, addr);
+                     }
+diff --git upstream/nekodrop-transfer/Cargo.toml nekodrop-airdrop/crates/nekodrop-transfer/Cargo.toml
+index 769ab96..309544b 100644
+--- upstream/nekodrop-transfer/Cargo.toml
++++ nekodrop-airdrop/crates/nekodrop-transfer/Cargo.toml
+@@ -17,7 +17,3 @@ libc = "0.2"
+ 
+ [target.'cfg(windows)'.dependencies]
+ windows-sys.workspace = true
+-
+-[[example]]
+-name = "folder-drop"
+-path = "../../../docs/plugins/folder-drop/main.rs"

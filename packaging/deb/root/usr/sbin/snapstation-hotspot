@@ -1,11 +1,14 @@
 #!/bin/bash
 # Deutsche Anführungszeichen („…“) in Meldungen sind gewollt.
 # shellcheck disable=SC1111,SC1112
-# SnapStation Gäste-WLAN: setzt die Einstellungen aus der Admin-Oberfläche
-# (/var/lib/snapstation/hotspot.json) mit NetworkManager um.
+# SnapStation „Fotos aufs Handy“: setzt die Einstellungen aus der
+# Admin-Oberfläche (/var/lib/snapstation/hotspot.json) um. Die WLAN-Karte kann
+# nur eines davon gleichzeitig:
+#   - Gäste-WLAN (Hotspot mit NetworkManager) oder
+#   - AirDrop (snapstation-airdrop.service, Paket snapstation-airdrop).
 #
 #   snapstation-hotspot apply   Einstellungen anwenden (Pfad-Unit, Systemstart)
-#   snapstation-hotspot off     Hotspot ausschalten (Wartungsmenü)
+#   snapstation-hotspot off     Gäste-WLAN und AirDrop ausschalten (Wartungsmenü)
 #   snapstation-hotspot status  Zustand anzeigen
 #
 # Im Hotspot beantwortet DNS jede Anfrage mit 10.42.0.1. So landen die
@@ -18,6 +21,9 @@ STATUS=/var/lib/snapstation/hotspot-status.json
 CON=SnapStation-Hotspot
 ADDR=10.42.0.1
 DNSCONF=/etc/NetworkManager/dnsmasq-shared.d/snapstation-portal.conf
+AIRDROP_UNIT=snapstation-airdrop.service
+AIRDROP_RADIO=/usr/lib/snapstation-airdrop/radio
+AIRDROP_STATUS=/var/lib/snapstation/airdrop-status.json
 
 write_status() { # state message
     local dir tmp
@@ -41,17 +47,43 @@ stop_hotspot() {
     return 0
 }
 
+stop_airdrop() {
+    # Wartet, bis der Funk die Karte an NetworkManager zurückgegeben hat.
+    systemctl stop "$AIRDROP_UNIT" >/dev/null 2>&1
+    return 0
+}
+
+start_airdrop() {
+    if [ ! -x "$AIRDROP_RADIO" ]; then
+        write_status off "Gäste-WLAN ist aus (AirDrop gewählt, aber das Paket snapstation-airdrop fehlt)."
+        return 1
+    fi
+    stop_hotspot
+    systemctl reset-failed "$AIRDROP_UNIT" >/dev/null 2>&1
+    if ! systemctl start "$AIRDROP_UNIT"; then
+        write_status off "Gäste-WLAN ist aus (AirDrop startet nicht, siehe journalctl -u $AIRDROP_UNIT)."
+        return 1
+    fi
+    write_status off "Gäste-WLAN ist aus – die WLAN-Karte macht AirDrop."
+}
+
 wifi_device() {
     nmcli -t -f DEVICE,TYPE device status 2>/dev/null | awk -F: '$2 == "wifi" { print $1; exit }'
 }
 
 apply() {
     [ -r "$CONFIG" ] || { echo "Keine Einstellungen ($CONFIG)."; return 0; }
-    local enabled ssid password dev err
+    local enabled airdrop ssid password dev err
     enabled=$(jq -r '.enabled // false' "$CONFIG") || { write_status error "Einstellungen sind beschädigt."; return 1; }
+    airdrop=$(jq -r '.airdrop // false' "$CONFIG")
     ssid=$(jq -r '.ssid // ""' "$CONFIG")
     password=$(jq -r '.password // ""' "$CONFIG")
 
+    if [ "$airdrop" = true ]; then
+        start_airdrop
+        return
+    fi
+    stop_airdrop
     if [ "$enabled" != true ]; then
         stop_hotspot
         write_status off "Gäste-WLAN ist aus."
@@ -65,7 +97,13 @@ apply() {
         write_status error "Kein WLAN-Name eingetragen."
         return 1
     fi
-    dev=$(wifi_device)
+    # Kam die Karte eben erst vom AirDrop-Funk zurück, braucht NetworkManager
+    # einen Moment, bis sie wieder als WLAN-Gerät erscheint.
+    for _ in $(seq 20); do
+        dev=$(wifi_device)
+        [ -n "$dev" ] && break
+        sleep 0.5
+    done
     if [ -z "$dev" ]; then
         write_status error "Kein WLAN-Adapter gefunden (oder per Flugmodus/Schalter abgeschaltet)."
         return 1
@@ -102,10 +140,14 @@ case "${1:-apply}" in
     apply) apply ;;
     off)
         stop_hotspot
+        stop_airdrop
         write_status error "Im Wartungsmenü ausgeschaltet – im Admin unter „Teilen“ erneut speichern, um es einzuschalten."
         ;;
     status)
         if [ -r "$STATUS" ]; then jq -r '"\(.state): \(.message)"' "$STATUS"; else echo "unbekannt"; fi
+        if systemctl is-active -q "$AIRDROP_UNIT" && [ -r "$AIRDROP_STATUS" ]; then
+            jq -r '"AirDrop \(.state): \(.message)"' "$AIRDROP_STATUS"
+        fi
         ;;
     *)
         echo "Aufruf: $0 [apply|off|status]" >&2

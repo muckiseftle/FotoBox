@@ -1,4 +1,4 @@
-import { api, type Photo, type HotspotInfo, COLLAGE_SHOTS, setPublicHost } from '../api';
+import { api, type Photo, type HotspotInfo, type AirdropStatus, type AirdropSend, COLLAGE_SHOTS, setPublicHost } from '../api';
 import { h, clear, cls, sleep, icon, label, spinner, statusLine } from '../ui';
 import { theme } from '../theme';
 import { t, getLang, setLang } from '../i18n';
@@ -177,15 +177,27 @@ export function renderKiosk(app: HTMLElement): void {
   // Which host the QR/download links should use (selected LAN IP). While the
   // booth's own guest WiFi is up, guests reach it at the hotspot address.
   let hotspot: HotspotInfo | null = null;
+  // AirDrop answers only the kiosk on the box itself (SnapStation-OS).
+  let airdrop: AirdropStatus | null = null;
   let lanHost = '';
   const refreshHotspot = () =>
-    api
-      .getHotspot()
-      .then((hs) => {
-        hotspot = hs;
-        setPublicHost(hs.host || lanHost);
-      })
-      .catch(() => {});
+    Promise.all([
+      api
+        .getHotspot()
+        .then((hs) => {
+          hotspot = hs;
+          setPublicHost(hs.host || lanHost);
+        })
+        .catch(() => {}),
+      api
+        .getAirdrop()
+        .then((a) => {
+          airdrop = a;
+        })
+        .catch(() => {
+          airdrop = null;
+        }),
+    ]);
   api
     .getNetwork()
     .then((n) => {
@@ -372,6 +384,16 @@ export function renderKiosk(app: HTMLElement): void {
             'div',
             { class: 'flex gap-3 flex-wrap justify-center animate-enter [animation-delay:100ms]' },
             kcfg.show_print ? printBtn : '',
+            airdropReady()
+              ? h(
+                  'button',
+                  {
+                    class: cls.ghost,
+                    onclick: (ev: Event) => openAirdrop(photo, ev.currentTarget as HTMLButtonElement),
+                  },
+                  ...label(t('airdrop'), 'airdrop'),
+                )
+              : '',
             h('button', { class: cls.ghost, onclick: () => backToLive() }, ...label(t('retake'), 'retake')),
             kcfg.allow_delete_after_capture
               ? h(
@@ -566,6 +588,207 @@ export function renderKiosk(app: HTMLElement): void {
     };
     window.setTimeout(watch, 1500);
     return panel;
+  };
+
+  // ---- AirDrop (SnapStation-OS, only the kiosk on the box) ----
+  const airdropReady = () => airdrop?.state === 'ready';
+
+  const sendText = (s: AirdropSend): [string, 'info' | 'success' | 'warning' | 'error'] => {
+    switch (s.state) {
+      case 'asking':
+        return [t('airdropAsking').replace('{name}', s.peerName), 'info'];
+      case 'sending':
+      case 'finishing': {
+        const p = s.total > 0 ? Math.min(100, Math.round((s.done / s.total) * 100)) : 0;
+        return [t('airdropSending').replace('{p}', String(p)), 'info'];
+      }
+      case 'sent':
+        return [t('airdropSent'), 'success'];
+      case 'declined':
+        return [t('airdropDeclined'), 'warning'];
+      case 'cancelled':
+        return [t('airdropCancelled'), 'info'];
+      default:
+        return [t('airdropFailed'), 'error'];
+    }
+  };
+
+  /** Sheet over the result: devices nearby, tap one to send the photo. */
+  const openAirdrop = (photo: Photo, opener: HTMLButtonElement) => {
+    clearTimeout(resultTimer); // nobody gets thrown out mid-send
+    const titleId = 'airdrop-title';
+    const list = h('ul', { class: 'grid gap-2', 'aria-label': t('airdropDevices') });
+    const searching = h(
+      'p',
+      { class: 'flex items-center gap-2 text-slate-300 min-h-11' },
+      spinner(18),
+      t('airdropSearching'),
+    );
+    const tip = h('p', { class: 'hidden text-sm text-slate-400 text-pretty' }, t('airdropTip'));
+    const status = statusLine('p');
+    const cancelBtn = h(
+      'button',
+      { type: 'button', class: cls.ghost, onclick: () => void api.airdropCancel().catch(() => {}) },
+      t('airdropCancel'),
+    ) as HTMLButtonElement;
+    // Display utilities (flex, inline-flex) would beat a `hidden` class.
+    const show = (el: HTMLElement, on: boolean) => {
+      el.style.display = on ? '' : 'none';
+    };
+    show(cancelBtn, false);
+    let mine = ''; // id of the send started here
+    let sending = false;
+    let empties = 0;
+
+    const close = () => {
+      sheet.remove();
+      document.removeEventListener('keydown', onEsc, true);
+      void api.airdropLook(false).catch(() => {});
+      if (opener.isConnected) opener.focus();
+      if (kcfg.result_seconds > 0 && overlay.childElementCount > 0) {
+        resultTimer = window.setTimeout(() => backToLive(), kcfg.result_seconds * 1000);
+      }
+    };
+    const onEsc = (ev: KeyboardEvent) => {
+      if (ev.key !== 'Escape') return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      close();
+    };
+
+    const sendTo = async (peer: string) => {
+      if (sending) return;
+      sending = true;
+      render(airdrop);
+      try {
+        mine = (await api.airdropSend(photo.token, peer)).id;
+      } catch (e) {
+        sending = false;
+        status.show(e instanceof Error ? e.message : t('airdropFailed'), 'error');
+        render(airdrop);
+      }
+    };
+
+    const render = (a: AirdropStatus | null) => {
+      const peers = a?.state === 'ready' ? a.peers : [];
+      const known = new Set(peers.map((p) => p.id));
+      for (const li of [...list.children] as HTMLElement[]) if (!known.has(li.dataset.id ?? '')) li.remove();
+      for (const p of peers) {
+        let li = [...list.children].find((c) => (c as HTMLElement).dataset.id === p.id) as HTMLElement | undefined;
+        if (!li) {
+          li = h(
+            'li',
+            { 'data-id': p.id, class: 'animate-enter' },
+            h(
+              'button',
+              {
+                type: 'button',
+                class:
+                  'w-full flex items-center gap-3 rounded-xl bg-white/10 px-4 py-3 min-h-14 text-left text-white text-lg font-medium ' +
+                  'transition-[scale,background-color] duration-150 ease-out hover:bg-white/15 not-disabled:active:scale-[0.96] ' +
+                  'disabled:opacity-50',
+                onclick: () => void sendTo(p.id),
+              },
+              icon(p.kind === 'computer' ? 'laptop' : 'phone', 22),
+              h('span', { class: 'truncate' }, p.name || '?'),
+            ),
+          );
+          list.append(li);
+        }
+        (li.firstElementChild as HTMLButtonElement).disabled = sending;
+      }
+      show(searching, peers.length === 0);
+      empties = peers.length > 0 ? 0 : empties + 1;
+      // After ~10 s without anybody: the iPhone's own share sheet wakes AirDrop up.
+      tip.classList.toggle('hidden', empties < 10 && a?.bluetooth !== false);
+
+      const s = a?.send;
+      if (mine && s && s.id === mine) {
+        const [text, tone] = sendText(s);
+        status.show(text, tone);
+        const busyNow = ['asking', 'sending', 'finishing'].includes(s.state);
+        show(cancelBtn, busyNow);
+        if (!busyNow && sending) {
+          sending = false;
+          for (const b of list.querySelectorAll('button')) (b as HTMLButtonElement).disabled = false;
+        }
+      }
+      if (a && a.state !== 'ready') status.show(a.message || t('airdropFailed'), 'warning');
+    };
+
+    const sheet = h(
+      'div',
+      {
+        role: 'dialog',
+        'aria-modal': 'true',
+        'aria-labelledby': titleId,
+        class:
+          'pointer-events-auto absolute inset-0 z-10 bg-black/70 grid place-items-center p-4 ' +
+          'pb-[max(1rem,env(safe-area-inset-bottom))] overflow-y-auto overscroll-contain animate-fade-in',
+        onclick: (ev: Event) => {
+          if (ev.target === ev.currentTarget) close();
+        },
+      },
+      h(
+        'div',
+        {
+          class:
+            'w-full max-w-md space-y-4 rounded-2xl border border-slate-700 bg-slate-900 p-5 text-slate-100 ' +
+            'shadow-2xl animate-dialog-in',
+        },
+        h(
+          'div',
+          { class: 'flex items-start justify-between gap-3' },
+          h('h2', { id: titleId, class: 'flex items-center gap-2 text-xl font-semibold' }, icon('airdrop', 22), t('airdropTitle')),
+          h(
+            'button',
+            { type: 'button', class: cls.ghost + ' px-3', 'aria-label': t('close'), onclick: close },
+            icon('close', 20),
+          ),
+        ),
+        h(
+          'ol',
+          { class: 'space-y-2 text-sm text-slate-200' },
+          ...[t('airdrop1'), t('airdrop2'), t('airdrop3')].map((text, i) =>
+            h(
+              'li',
+              { class: 'flex gap-2.5' },
+              h(
+                'span',
+                { class: 'grid place-items-center size-6 shrink-0 rounded-full bg-brand text-on-brand text-xs font-semibold tabular-nums' },
+                String(i + 1),
+              ),
+              h('span', { class: 'text-pretty' }, text),
+            ),
+          ),
+        ),
+        list,
+        searching,
+        tip,
+        h('div', { class: 'flex flex-wrap items-center gap-3' }, status, cancelBtn),
+      ),
+    );
+    overlay.firstElementChild?.append(sheet);
+    document.addEventListener('keydown', onEsc, true);
+    (sheet.querySelector('button') as HTMLButtonElement | null)?.focus();
+
+    // Search while the sheet is open; the server stops on its own if we vanish.
+    let ticks = 0;
+    const poll = async () => {
+      if (!sheet.isConnected) {
+        void api.airdropLook(false).catch(() => {});
+        return;
+      }
+      try {
+        if (ticks++ % 15 === 0) await api.airdropLook(true);
+        airdrop = await api.getAirdrop();
+        render(airdrop);
+      } catch {
+        /* keep the last list */
+      }
+      window.setTimeout(poll, 1000);
+    };
+    void poll();
   };
 
   const backToLive = () => {

@@ -1,0 +1,9 @@
+#!/bin/sh
+set -e
+if [ "$1" = configure ] && [ -d /run/systemd/system ]; then
+    systemctl daemon-reload || true
+    # Der Server erkennt die Engine beim Start; der Funk übernimmt neue Programme.
+    systemctl try-restart snapstation-airdrop.service || true
+    systemctl try-restart snapstation.service || true
+fi
+exit 0

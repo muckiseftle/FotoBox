@@ -1,0 +1,19 @@
+[Unit]
+Description=SnapStation AirDrop-Funk (AWDL über die WLAN-Karte)
+Documentation=https://github.com/muckiseftle/FotoBox/tree/main/third_party
+After=NetworkManager.service bluetooth.service
+Wants=bluetooth.service
+# Wird von snapstation-hotspot gestartet und gestoppt (Admin: „Fotos aufs Handy“
+# → AirDrop). Kein [Install]: läuft nie von allein.
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=simple
+ExecStart=/usr/lib/snapstation-airdrop/radio
+Environment=SNAP_AIRDROP_STATUS=/var/lib/snapstation/airdrop-status.json
+EnvironmentFile=-/etc/default/snapstation-airdrop
+Restart=on-failure
+RestartSec=5
+KillMode=mixed
+TimeoutStopSec=20

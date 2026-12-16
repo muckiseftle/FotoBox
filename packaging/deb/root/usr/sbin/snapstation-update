@@ -1,6 +1,8 @@
 #!/bin/bash
 # snapstation-update – installiert die neueste SnapStation-Version aus den
-# GitHub-Releases (Debian-Paket, per SHA-256 geprüft).
+# GitHub-Releases (Debian-Paket, per SHA-256 geprüft). Enthält das Release das
+# AirDrop-Zusatzpaket (snapstation-airdrop), wird es im selben Schritt mit
+# installiert.
 #
 #   snapstation-update           jetzt prüfen und installieren
 #   snapstation-update --check   nur prüfen (Exit 10 = Update verfügbar)
@@ -58,24 +60,41 @@ deb="snapstation_${latest}_amd64.deb"
 asset() { jq -r --arg n "$1" '.assets[] | select(.name == $n) | .browser_download_url' <<<"$json"; }
 url_deb=$(asset "$deb")
 url_sums=$(asset "$SUMS")
-[ -n "$url_deb" ] && [ -n "$url_sums" ] ||
+if [ -z "$url_deb" ] || [ -z "$url_sums" ]; then
     die "Release $tag enthält (noch) kein $deb – später erneut versuchen"
+fi
 
 mkdir -p "$CACHE"
 cd "$CACHE"
 rm -f ./*.deb "$SUMS"
 curl -fsSL --retry 3 --max-time 600 -o "$deb" "$url_deb" || die "Download fehlgeschlagen"
 curl -fsSL --retry 3 --max-time 60 -o "$SUMS" "$url_sums" || die "Prüfsummen-Download fehlgeschlagen"
-grep -E "^[0-9a-f]{64}  $deb\$" "$SUMS" | sha256sum -c --status - ||
-    die "Prüfsumme stimmt nicht – Paket wird NICHT installiert"
+verify() {
+    grep -E "^[0-9a-f]{64}  $1\$" "$SUMS" | sha256sum -c --status -
+}
+verify "$deb" || die "Prüfsumme stimmt nicht – Paket wird NICHT installiert"
 chmod 644 "$deb"
+pkgs=("$CACHE/$deb")
+
+# AirDrop-Zusatzpaket (optional): nur mit gültiger Prüfsumme, sonst ohne.
+air="snapstation-airdrop_${latest}_amd64.deb"
+url_air=$(asset "$air")
+if [ -n "$url_air" ]; then
+    if curl -fsSL --retry 3 --max-time 600 -o "$air" "$url_air" && verify "$air"; then
+        chmod 644 "$air"
+        pkgs+=("$CACHE/$air")
+    else
+        rm -f "$air"
+        log "AirDrop-Paket nicht installierbar (Download/Prüfsumme) – wird übersprungen"
+    fi
+fi
 
 log "installiere v$latest …"
 export DEBIAN_FRONTEND=noninteractive
 apt-get -o DPkg::Lock::Timeout=600 update -qq || log "Paketlisten konnten nicht aktualisiert werden"
 apt-get -o DPkg::Lock::Timeout=600 -o Dpkg::Options::=--force-confold \
-    install -y -q "$CACHE/$deb"
-rm -f "$CACHE/$deb"
+    install -y -q "${pkgs[@]}"
+rm -f "${pkgs[@]}"
 
 # Kiosk-Anzeige neu laden, damit sie die neue Oberfläche zeigt.
 systemctl try-restart snapstation-kiosk.service 2>/dev/null || true

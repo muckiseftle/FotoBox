@@ -207,12 +207,19 @@ jobs:
           tar -C stage -czf dist/SnapStation-linux-x86_64.tar.gz SnapStation
           # Debian-Paket (Grundlage des SnapStation-OS und seines Auto-Updates)
           packaging/deb/build-deb.sh target/release/snapstation dist
+      # AirDrop-Zusatzpaket (GPL-Programme aus third_party/, eigene Prozesse)
+      # samt Quellarchiv. Der Updater installiert es zusammen mit snapstation.
+      - name: Package AirDrop add-on
+        if: matrix.os == 'ubuntu-latest'
+        run: packaging/airdrop/build-deb.sh dist
       - name: Keep .deb for the OS image
         if: matrix.os == 'ubuntu-latest'
         uses: actions/upload-artifact@v4
         with:
           name: snapstation-deb
-          path: dist/snapstation_*_amd64.deb
+          path: |
+            dist/snapstation_*_amd64.deb
+            dist/snapstation-airdrop_*_amd64.deb
 
       # SHA-256 checksums so users can verify downloads (no code signing).
       # NOTE: the checksum filename must NOT contain the self-updater's target
@@ -261,7 +268,7 @@ jobs:
           name: snapstation-deb
           path: deb
       - name: Build ISO
-        run: os/build.sh deb/snapstation_*_amd64.deb
+        run: os/build.sh deb/*_amd64.deb
       - name: Checksums
         run: |
           cd os/out

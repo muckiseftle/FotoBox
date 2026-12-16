@@ -41,3 +41,6 @@ preview-data/
 tmp-update-test/
 tmp-zipcheck/
 /os/out/
+
+# AirDrop-Fremdcode: eigene Workspaces (Standard-Ziel ist /target/third_party)
+/third_party/*/target

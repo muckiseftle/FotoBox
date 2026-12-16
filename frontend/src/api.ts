@@ -176,6 +176,38 @@ export interface HotspotSettings extends HotspotInfo {
   password: string;
 }
 
+/** AirDrop (SnapStation-OS + package snapstation-airdrop). Only the kiosk on
+ *  the box itself and logged-in admins may read this. */
+export interface AirdropPeer {
+  id: string;
+  name: string;
+  kind: 'phone' | 'tablet' | 'computer';
+}
+
+export interface AirdropSend {
+  id: string;
+  peer: string;
+  peerName: string;
+  /** asking → sending → finishing → sent | declined | refused | failed | cancelled */
+  state: string;
+  done: number;
+  total: number;
+  reason: string;
+}
+
+export interface AirdropStatus {
+  available: boolean;
+  enabled: boolean;
+  name: string;
+  state: 'unavailable' | 'off' | 'starting' | 'ready' | 'error';
+  message: string;
+  /** Whether iPhones get woken up via Bluetooth; null = not known yet. */
+  bluetooth: boolean | null;
+  looking: boolean;
+  peers: AirdropPeer[];
+  send: AirdropSend | null;
+}
+
 export interface NetworkInfo {
   ips: string[];
   selected: string;
@@ -353,12 +385,27 @@ export const api = {
   getNetwork: () => request<NetworkInfo>('/api/network'),
   getHotspot: () => request<HotspotInfo>('/api/hotspot'),
   getHotspotSettings: () => request<HotspotSettings>('/api/hotspot/settings'),
-  setHotspot: (s: { enabled: boolean; ssid: string; password: string }) =>
+  setHotspot: (s: { enabled: boolean; ssid: string; password: string; airdrop?: boolean; airdropName?: string }) =>
     request<{ ok: boolean }>('/api/hotspot', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(s),
     }),
+  getAirdrop: () => request<AirdropStatus>('/api/airdrop'),
+  /** Open (and keep renewing) or close the search for devices nearby. */
+  airdropLook: (on: boolean) =>
+    request<{ ok: boolean }>('/api/airdrop/look', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ on }),
+    }),
+  airdropSend: (token: string, peer: string) =>
+    request<{ id: string }>('/api/airdrop/send', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ token, peer }),
+    }),
+  airdropCancel: () => request<{ ok: boolean }>('/api/airdrop/cancel', { method: 'POST' }),
   /** How many phones have picked up this photo via the guest WiFi. */
   hotspotPairing: (token: string) =>
     request<{ devices: number }>(`/api/hotspot/pairing?token=${encodeURIComponent(token)}`),

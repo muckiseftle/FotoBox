@@ -382,11 +382,17 @@ pub async fn get_settings(
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SetHotspot {
     enabled: bool,
     ssid: String,
     /// Empty = open network.
     password: String,
+    /// The WiFi card does AirDrop instead (SnapStation-OS only).
+    #[serde(default)]
+    airdrop: bool,
+    #[serde(default)]
+    airdrop_name: Option<String>,
 }
 
 fn validate(ssid: &str, password: &str) -> Result<(), ApiError> {
@@ -419,6 +425,20 @@ pub async fn set_hotspot(
 ) -> Result<Json<Value>, ApiError> {
     let ssid = req.ssid.trim();
     validate(ssid, &req.password)?;
+    if req.enabled && req.airdrop {
+        return Err(ApiError::bad_request(
+            "Gäste-WLAN und AirDrop gehen nicht gleichzeitig – die WLAN-Karte kann nur eines.",
+        ));
+    }
+    if req.airdrop && !crate::airdrop::available() {
+        return Err(ApiError::bad_request(
+            "AirDrop gibt es nur auf dem SnapStation-OS (Paket snapstation-airdrop).",
+        ));
+    }
+    let airdrop_name = match req.airdrop_name.as_deref() {
+        Some(n) => Some(crate::airdrop::valid_name(n)?),
+        None => None,
+    };
     settings::set(
         &st.db,
         keys::HOTSPOT_ENABLED,
@@ -427,10 +447,21 @@ pub async fn set_hotspot(
     .await?;
     settings::set(&st.db, keys::HOTSPOT_SSID, ssid).await?;
     settings::set(&st.db, keys::HOTSPOT_PASSWORD, &req.password).await?;
+    settings::set(
+        &st.db,
+        keys::AIRDROP_ENABLED,
+        if req.airdrop { "true" } else { "false" },
+    )
+    .await?;
+    if let Some(name) = &airdrop_name {
+        settings::set(&st.db, keys::AIRDROP_NAME, name).await?;
+    }
 
     if let Some(cfg) = managed_config_file() {
-        write_helper_config(&cfg, req.enabled, ssid, &req.password).await?;
+        crate::airdrop::clear_radio_status().await;
+        write_helper_config(&cfg, req.enabled, req.airdrop, ssid, &req.password).await?;
     }
+    crate::airdrop::settings_changed();
     Ok(Json(json!({ "ok": true })))
 }
 
@@ -439,11 +470,13 @@ pub async fn set_hotspot(
 async fn write_helper_config(
     cfg: &std::path::Path,
     enabled: bool,
+    airdrop: bool,
     ssid: &str,
     password: &str,
 ) -> Result<(), ApiError> {
     let body = serde_json::to_vec_pretty(&json!({
         "enabled": enabled,
+        "airdrop": airdrop,
         "ssid": ssid,
         "password": password,
     }))

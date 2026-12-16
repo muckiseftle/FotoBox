@@ -1,6 +1,7 @@
 //! Axum web layer for SnapStation: REST API, MJPEG live-view stream and the
 //! embedded PWA frontend, all served from a single process.
 
+mod airdrop;
 mod api;
 mod assets;
 mod auth;
@@ -120,6 +121,10 @@ pub fn router(state: AppState) -> Router {
         .route("/hotspot/settings", get(hotspot::get_settings))
         .route("/hotspot/qr", get(hotspot::qr))
         .route("/hotspot/pairing", get(hotspot::pairing_status))
+        .route("/airdrop", get(airdrop::status))
+        .route("/airdrop/look", post(airdrop::look))
+        .route("/airdrop/send", post(airdrop::send))
+        .route("/airdrop/cancel", post(airdrop::cancel))
         .route("/share/email", post(share::share_email))
         .route(
             "/email/settings",
@@ -181,6 +186,8 @@ pub async fn serve(
 
     // Background retry of any queued e-mails.
     tokio::spawn(share::process_queue(state.clone()));
+    // AirDrop engine (only on SnapStation-OS with the snapstation-airdrop package).
+    tokio::spawn(airdrop::supervise(state.clone()));
 
     let app = router(state);
     let listener = tokio::net::TcpListener::bind(bind).await?;

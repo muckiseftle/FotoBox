@@ -1,8 +1,13 @@
 #!/bin/bash
 # Läuft im Debian-Container (siehe build.sh) und baut das ISO mit live-build.
-#   lb-build.sh <repo-verzeichnis> <snapstation.deb> <ausgabe-verzeichnis>
+#   lb-build.sh <repo-verzeichnis> <paket-verzeichnis> <ausgabe-verzeichnis>
+# Das Paketverzeichnis enthält snapstation_*.deb und optional weitere lokale
+# Pakete (snapstation-airdrop_*.deb), die mit ins System kommen.
 set -euo pipefail
-repo=$1 deb=$2 out=$3
+repo=$1 debdir=$2 out=$3
+found=("$debdir"/snapstation_*_amd64.deb)
+deb=${found[0]}
+[ -f "$deb" ] || { echo "snapstation_*.deb fehlt in $debdir" >&2; exit 1; }
 version=$(dpkg-deb -f "$deb" Version)
 stamp=$(date -u +%Y%m%d)
 
@@ -51,7 +56,13 @@ lb config \
 cp -r "$repo/os/config/." config/
 chown -R root:root config
 mkdir -p config/packages.chroot config/includes.chroot/usr/share/plymouth/themes/snapstation
-cp "$deb" config/packages.chroot/
+cp "$debdir"/*.deb config/packages.chroot/
+# Lokale Zusatzpakete auch installieren (die Paketliste nennt nur snapstation)
+for extra in "$debdir"/*.deb; do
+    name=$(dpkg-deb -f "$extra" Package)
+    [ "$name" = snapstation ] && continue
+    echo "$name" >>config/package-lists/local-extras.list.chroot
+done
 cp "$repo/branding/icon-256.png" config/includes.chroot/usr/share/plymouth/themes/snapstation/watermark.png
 # Bootmenü-Hintergrund mit SnapStation-Logo (live-build rendert ihn als splash.png)
 icon_b64=$(base64 -w0 "$repo/branding/icon-256.png")

@@ -32,7 +32,7 @@ Kernel $(uname -r)
 
 Server: $(state snapstation)  ·  Anzeige: $(state snapstation-kiosk)  ·  Fernwartung (SSH): $(state ssh)
 Automatische Updates: $([ "$(default_get SNAP_AUTO_UPDATE /etc/default/snapstation)" = 0 ] && echo aus || echo an)
-Gäste-WLAN: $(snapstation-hotspot status 2>/dev/null || echo unbekannt)
+Fotos aufs Handy: $(snapstation-hotspot status 2>/dev/null | paste -sd ' ' || echo unbekannt)
 
 Erreichbar unter:
   http://$(hostname).local/
@@ -74,7 +74,18 @@ firmware() {
 hotspot() {
     local st
     st=$(snapstation-hotspot status 2>/dev/null)
-    if nmcli -t -f NAME connection show --active 2>/dev/null | grep -qx SnapStation-Hotspot; then
+    if systemctl is-active -q snapstation-airdrop.service; then
+        if ask "AirDrop ist an – die WLAN-Karte macht gerade AirDrop.\n$st\n\nAusschalten? (z. B. um die Fotobox mit einem WLAN zu verbinden)"; then
+            sudo snapstation-hotspot off >/dev/null
+            msg "AirDrop ist aus, die WLAN-Karte ist wieder frei.\n\nWieder einschalten: Admin-Oberfläche → Teilen → Fotos aufs Handy → Speichern."
+        fi
+    elif sudo jq -e '.airdrop == true' /var/lib/snapstation/hotspot.json >/dev/null 2>&1; then
+        if ask "AirDrop ist eingeschaltet, läuft aber nicht.\n$st\n\nJetzt erneut starten?"; then
+            sudo snapstation-hotspot apply >/dev/null
+            sleep 5
+            msg "$(snapstation-hotspot status)"
+        fi
+    elif nmcli -t -f NAME connection show --active 2>/dev/null | grep -qx SnapStation-Hotspot; then
         if ask "Das Gäste-WLAN ist an.\n$st\n\nAusschalten? (z. B. um die Fotobox mit einem anderen WLAN zu verbinden)"; then
             sudo snapstation-hotspot off >/dev/null
             msg "Gäste-WLAN ist aus.\n\nWieder einschalten: Admin-Oberfläche → Teilen → Gäste-WLAN → Speichern."
@@ -141,7 +152,7 @@ while true; do
         "Strg+Alt+F1 = zurück zur Fotobox" 22 74 14 \
         status   "Status anzeigen (Adresse, Drucker, Kamera)" \
         wlan     "WLAN einrichten" \
-        hotspot  "Gäste-WLAN (Fotos aufs Handy ohne Internet)" \
+        hotspot  "Fotos aufs Handy (Gäste-WLAN / AirDrop)" \
         update   "Jetzt aktualisieren (System + SnapStation)" \
         auto     "Automatische Updates an/aus" \
         firmware "Firmware/BIOS aktualisieren" \
