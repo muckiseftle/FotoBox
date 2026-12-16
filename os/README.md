@@ -82,9 +82,13 @@ Internet und kein Router nötig.
 
 Wie lange das Foto stehen bleibt, stellt Admin → **Kiosk** →
 „Foto anzeigen für“ ein (Standard 30 s, mit sichtbarem Countdown).
-Im Protokoll (`journalctl -u snapstation`) steht für jedes Handy
-„Gäste-WLAN: Handy … meldet sich“ – damit lässt sich die Zeit bis zur
-Foto-Seite nachmessen.
+Admin → Teilen → **Letzte Handys anzeigen** misst für jedes Handy die Zeit
+vom WLAN-Beitritt bis zur ersten Anfrage und bis zur Foto-Seite (auch im
+Protokoll: `journalctl -u snapstation | grep Gäste-WLAN`). Ein Handy, das das
+WLAN neu betritt, wird sofort mit dem Foto auf dem Bildschirm verbunden –
+auch wenn es kurz vorher schon einmal da war. Zum Testen am iPhone zwischen
+zwei Versuchen „Dieses Netzwerk ignorieren“ wählen: iOS öffnet die
+Anmeldeseite eines bekannten Netzes sonst nicht immer von selbst.
 
 So funktioniert es: Im Gäste-WLAN zeigt jede Namensauflösung auf die Fotobox
 (10.42.0.1). Der Verbindungstest von iPhone/Android landet deshalb bei der

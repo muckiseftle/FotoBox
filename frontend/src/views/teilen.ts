@@ -100,6 +100,46 @@ function phoneCard(hs: HotspotSettings, ad: AirdropStatus, cards: number): HTMLE
     placeholder: 'leer = offenes WLAN ohne Passwort',
     class: cls.input + ' font-mono',
   }) as HTMLInputElement;
+  // Timing of the last phones that joined: where does the time go?
+  const secs = (v: number | null) => (v == null ? '?' : v.toFixed(1).replace('.', ',') + ' s');
+  const arrivalList = h('div', { class: 'space-y-1' });
+  const arrivalBtn = h('button', { type: 'button', class: cls.ghost }, ...label('Letzte Handys anzeigen', 'phone')) as HTMLButtonElement;
+  arrivalBtn.addEventListener('click', () =>
+    void busy(arrivalBtn, async () => {
+      try {
+        const { arrivals } = await api.hotspotArrivals();
+        arrivalList.replaceChildren(
+          ...(arrivals.length
+            ? arrivals.map((a) =>
+                h(
+                  'p',
+                  { class: 'text-sm text-slate-300 tabular-nums' },
+                  h('span', { class: 'font-medium' }, a.at),
+                  ` · WLAN beigetreten → erste Anfrage ${secs(a.lease_to_request)}` +
+                    ` · → Foto-Seite ${a.request_to_page == null ? 'noch nicht' : secs(a.request_to_page)}` +
+                    (a.paired ? ' · mit Foto verbunden' : ''),
+                  h('span', { class: 'block text-xs text-slate-400 break-all' }, `${a.ip} · ${a.first}`),
+                ),
+              )
+            : [h('p', { class: cls.muted }, 'Noch kein Handy im Gäste-WLAN seit dem letzten Start.')]),
+        );
+      } catch (e) {
+        arrivalList.replaceChildren(h('p', { class: 'text-sm text-red-400' }, e instanceof Error ? e.message : 'Fehler'));
+      }
+    }),
+  );
+  const arrivalBox = h(
+    'div',
+    { class: 'space-y-2' },
+    h(
+      'p',
+      { class: cls.muted + ' text-pretty' },
+      'Zeitmessung: Wie lange dauert es vom WLAN-Beitritt bis zur ersten Anfrage des Handys und bis die Foto-Seite da ist?',
+    ),
+    arrivalBtn,
+    arrivalList,
+  );
+
   const wifiFields = h(
     'div',
     { class: 'space-y-3' },
@@ -113,6 +153,7 @@ function phoneCard(hs: HotspotSettings, ad: AirdropStatus, cards: number): HTMLE
       : '',
     field('WLAN-Name', ssid),
     field('Passwort', pass),
+    hs.managed ? arrivalBox : '',
   );
 
   // ---- AirDrop fields ----

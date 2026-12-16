@@ -31,6 +31,18 @@ AIRDROP_STATUS=/var/lib/snapstation/airdrop-status.json
 # Welche Karte der Funk nimmt (EnvironmentFile von snapstation-airdrop.service).
 AIRDROP_ENV=/run/snapstation-airdrop.env
 
+# DNS/DHCP des Gäste-WLANs (dnsmasq von NetworkManager):
+#  - jede Namensauflösung zeigt auf die Fotobox (Captive Portal); andere
+#    Eintragstypen (AAAA, HTTPS) beantwortet dnsmasq dann sofort leer;
+#  - DHCP antwortet sofort, auch wenn ein Handy nach seiner Adresse vom
+#    letzten Mal fragt (sonst wartet es, bis es aufgibt und neu anfragt).
+dns_config() {
+    printf '%s\n' \
+        '# SnapStation Gäste-WLAN (von snapstation-hotspot geschrieben).' \
+        "address=/#/$ADDR" \
+        'dhcp-authoritative'
+}
+
 write_status() { # state message
     local dir tmp
     dir=$(dirname "$STATUS")
@@ -176,14 +188,14 @@ apply() {
     if nmcli -t -f GENERAL.CONNECTION device show "$dev" 2>/dev/null | grep -qx "GENERAL.CONNECTION:$CON" &&
         [ "$(nmcli -g 802-11-wireless.ssid connection show "$CON" 2>/dev/null)" = "$ssid" ] &&
         [ "$(nmcli -s -g 802-11-wireless-security.psk connection show "$CON" 2>/dev/null)" = "$password" ] &&
-        [ -e "$DNSCONF" ]; then
+        [ "$(cat "$DNSCONF" 2>/dev/null)" = "$(dns_config)" ]; then
         write_status active "„$ssid“ ist an (Adapter $dev, Adresse $ADDR)."
         return 0
     fi
 
     # Jede Namensauflösung im Hotspot zeigt auf die Fotobox (Captive Portal).
     mkdir -p "$(dirname "$DNSCONF")"
-    printf '# SnapStation Gäste-WLAN: alle Namen zeigen auf die Fotobox.\naddress=/#/%s\n' "$ADDR" >"$DNSCONF"
+    dns_config >"$DNSCONF"
 
     nmcli connection delete "$CON" >/dev/null 2>&1
     local args=(

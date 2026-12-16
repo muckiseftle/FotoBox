@@ -103,20 +103,46 @@ pub async fn captive_portal(State(st): State<AppState>, req: Request, next: Next
     };
     // Any request from a phone that just joined pairs it with the photo on
     // the kiosk screen (the connectivity check arrives within a second).
-    let arrived = pairing().seen(peer, Instant::now());
+    let lease = lease_age(peer);
+    let joined = match lease {
+        Some(age) => age <= FRESH_LEASE,
+        // No lease file readable: a connectivity check marks a (re)join.
+        None => is_probe(req.uri().path()),
+    };
+    let now = Instant::now();
+    let (arrived, paired) = {
+        let mut p = pairing();
+        let arrived = p.seen(peer, now, joined);
+        let paired = arrived && p.current(now).is_some_and(|s| s.clients.contains(&peer));
+        (arrived, paired)
+    };
 
     let host = req
         .headers()
         .get(header::HOST)
         .and_then(|h| h.to_str().ok())
         .unwrap_or("");
-    // For tuning the time until the photo page opens: when did the phone's
-    // first request arrive, and which check was it?
+    // For tuning the time until the photo page opens: when did the phone
+    // join, when did its first request arrive, and which check was it?
     if arrived {
+        let first = format!("{host}{}", req.uri().path());
         tracing::info!(
-            "Gäste-WLAN: Handy {peer} meldet sich ({host}{})",
-            req.uri().path()
+            "Gäste-WLAN: Handy {peer} meldet sich ({first}), {} s nach dem WLAN-Beitritt",
+            lease.map_or("?".to_string(), |l| l.as_secs().to_string())
         );
+        let mut log = arrivals();
+        if log.len() >= MAX_ARRIVALS {
+            log.pop_front();
+        }
+        log.push_back(Arrival {
+            at: chrono::Local::now().format("%H:%M:%S").to_string(),
+            ip: peer.to_string(),
+            first: first.chars().take(120).collect(),
+            lease_to_request: lease.map(|l| l.as_secs_f32()),
+            request_to_page: None,
+            paired,
+            since: Some(now),
+        });
     }
     if !is_own_host(host) {
         let port = st.config.bind.port();
@@ -142,6 +168,109 @@ fn peer_of(req: &Request) -> Option<IpAddr> {
         .map(|ci| ci.0.ip())
 }
 
+// ---- Joining: DHCP leases and a timing log -----------------------------------
+
+/// Seconds since `ip` got its DHCP lease, from a dnsmasq lease file
+/// (`<expiry> <mac> <ip> <name> <client-id>` per line).
+fn lease_age_in(text: &str, ip: IpAddr, now_epoch: u64) -> Option<u64> {
+    let want = ip.to_string();
+    text.lines().find_map(|l| {
+        let mut f = l.split_whitespace();
+        let expiry: u64 = f.next()?.parse().ok()?;
+        let lease_ip = f.nth(1)?;
+        if lease_ip != want || expiry == 0 {
+            return None;
+        }
+        let start = expiry.checked_sub(NM_LEASE_SECS)?;
+        now_epoch
+            .checked_sub(start)
+            .filter(|age| *age <= NM_LEASE_SECS)
+    })
+}
+
+/// How long ago `ip` joined the hotspot (got its lease), if NetworkManager's
+/// lease files are readable.
+fn lease_age(ip: IpAddr) -> Option<Duration> {
+    let dir = std::env::var_os("SNAP_HOTSPOT_LEASES")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/var/lib/NetworkManager"));
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?
+        .as_secs();
+    std::fs::read_dir(dir).ok()?.flatten().find_map(|e| {
+        let name = e.file_name();
+        let name = name.to_string_lossy();
+        if !(name.starts_with("dnsmasq-") && name.ends_with(".leases")) {
+            return None;
+        }
+        let text = std::fs::read_to_string(e.path()).ok()?;
+        lease_age_in(&text, ip, now).map(Duration::from_secs)
+    })
+}
+
+/// Paths of the phones' "is there internet?" checks.
+fn is_probe(path: &str) -> bool {
+    matches!(
+        path,
+        "/hotspot-detect.html"
+            | "/library/test/success.html"
+            | "/generate_204"
+            | "/gen_204"
+            | "/connecttest.txt"
+            | "/ncsi.txt"
+            | "/success.txt"
+            | "/canonical.html"
+            | "/check_network_status.txt"
+    )
+}
+
+/// One phone joining the guest WiFi, for the admin's timing check.
+#[derive(Clone, Serialize)]
+pub struct Arrival {
+    /// Local time of the phone's first request.
+    at: String,
+    ip: String,
+    /// The first request (host + path), e.g. the iPhone's connectivity check.
+    first: String,
+    /// Seconds from the DHCP lease (joining) to the first request.
+    lease_to_request: Option<f32>,
+    /// Seconds from the first request to the photo page.
+    request_to_page: Option<f32>,
+    /// Paired with the photo on the kiosk.
+    paired: bool,
+    #[serde(skip)]
+    since: Option<Instant>,
+}
+
+static ARRIVALS: Mutex<std::collections::VecDeque<Arrival>> =
+    Mutex::new(std::collections::VecDeque::new());
+const MAX_ARRIVALS: usize = 20;
+
+fn arrivals() -> std::sync::MutexGuard<'static, std::collections::VecDeque<Arrival>> {
+    ARRIVALS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The photo page reached a phone: note how long that took after arriving.
+fn page_shown(ip: IpAddr) {
+    let ip = ip.to_string();
+    if let Some(a) = arrivals()
+        .iter_mut()
+        .rev()
+        .find(|a| a.ip == ip && a.request_to_page.is_none())
+    {
+        if let Some(t) = a.since {
+            a.request_to_page = Some(t.elapsed().as_secs_f32());
+        }
+    }
+}
+
+/// `GET /api/hotspot/arrivals` (admin): the last phones that joined, newest first.
+pub async fn arrival_log(_admin: AdminAuth) -> Json<Value> {
+    let list: Vec<Arrival> = arrivals().iter().rev().cloned().collect();
+    Json(json!({ "arrivals": list }))
+}
+
 // ---- Pairing: which phone gets which photo ---------------------------------
 //
 // The kiosk shows the WiFi QR code next to a fresh photo. The phone that joins
@@ -155,6 +284,12 @@ fn peer_of(req: &Request) -> Option<IpAddr> {
 const SHOW_WINDOW: Duration = Duration::from_secs(180);
 /// A phone silent for this long counts as newly arrived when it shows up again.
 const ARRIVAL_GAP: Duration = Duration::from_secs(180);
+/// A DHCP lease this young means the phone has just joined the WiFi.
+const FRESH_LEASE: Duration = Duration::from_secs(60);
+/// One join counts once, however many requests follow it.
+const REJOIN_MIN: Duration = Duration::from_secs(30);
+/// Lease time NetworkManager gives in its shared (hotspot) mode.
+const NM_LEASE_SECS: u64 = 3600;
 const MAX_CLIENTS: usize = 512;
 const MAX_PHOTOS_PER_CLIENT: usize = 50;
 
@@ -167,6 +302,7 @@ struct Showing {
 struct Client {
     ip: IpAddr,
     last_seen: Instant,
+    arrived_at: Instant,
     photos: Vec<String>,
 }
 
@@ -199,15 +335,21 @@ impl Pairing {
         });
     }
 
-    /// Record a request from `ip`; a newly arrived phone is paired with the
-    /// photo on screen.
-    /// Note a request from `ip`; true when the phone (re)arrived.
-    fn seen(&mut self, ip: IpAddr, now: Instant) -> bool {
+    /// Note a request from `ip`; a newly arrived phone is paired with the
+    /// photo on screen. `joined`: the phone has just joined the WiFi (fresh
+    /// DHCP lease) – then it counts as arrived even if it was here a moment
+    /// ago (guests leave and rejoin; testers do it all the time). Returns
+    /// whether the phone (re)arrived.
+    fn seen(&mut self, ip: IpAddr, now: Instant, joined: bool) -> bool {
         let arrived = match self.clients.iter_mut().find(|c| c.ip == ip) {
             Some(c) => {
                 let gap = now.duration_since(c.last_seen) >= ARRIVAL_GAP;
+                let rejoined = joined && now.duration_since(c.arrived_at) >= REJOIN_MIN;
                 c.last_seen = now;
-                gap
+                if gap || rejoined {
+                    c.arrived_at = now;
+                }
+                gap || rejoined
             }
             None => {
                 if self.clients.len() >= MAX_CLIENTS {
@@ -221,6 +363,7 @@ impl Pairing {
                 self.clients.push(Client {
                     ip,
                     last_seen: now,
+                    arrived_at: now,
                     photos: Vec::new(),
                 });
                 true
@@ -638,6 +781,9 @@ pub async fn portal_page(State(st): State<AppState>, req: Request) -> Result<Res
     let lang = settings::get_or(&st.db, keys::LANGUAGE, "de").await?;
     let gallery = settings::get_or(&st.db, keys::KIOSK_SHOW_GALLERY, "true").await? == "true";
 
+    if let Some(ip) = peer_of(&req) {
+        page_shown(ip);
+    }
     // This phone's own photos first (skip ones deleted meanwhile).
     let tokens = peer_of(&req)
         .map(|ip| pairing().photos_of(ip))
@@ -913,12 +1059,12 @@ mod tests {
         let guest: IpAddr = "10.42.0.11".parse().unwrap();
         let friend: IpAddr = "10.42.0.12".parse().unwrap();
 
-        p.seen(idle, t0); // already connected, nothing on screen yet
+        p.seen(idle, t0, true); // already connected, nothing on screen yet
         p.photo_taken("A", t0 + Duration::from_secs(1));
-        p.seen(idle, t0 + Duration::from_secs(2)); // still idle → not paired
-        p.seen(guest, t0 + Duration::from_secs(8)); // joins → paired
-        p.seen(guest, t0 + Duration::from_secs(9));
-        p.seen(friend, t0 + Duration::from_secs(12)); // group shot → paired too
+        p.seen(idle, t0 + Duration::from_secs(2), false); // still idle → not paired
+        p.seen(guest, t0 + Duration::from_secs(8), true); // joins → paired
+        p.seen(guest, t0 + Duration::from_secs(9), true);
+        p.seen(friend, t0 + Duration::from_secs(12), true); // group shot → paired too
         assert_eq!(p.photos_of(idle), Vec::<String>::new());
         assert_eq!(p.photos_of(guest), vec!["A"]);
         assert_eq!(p.photos_of(friend), vec!["A"]);
@@ -933,6 +1079,40 @@ mod tests {
         assert!(p.claim(guest, t0 + Duration::from_secs(31)));
         assert_eq!(p.photos_of(guest), vec!["B", "A"]);
         assert!(!p.claim(friend, t0 + Duration::from_secs(30) + SHOW_WINDOW));
+    }
+
+    #[test]
+    fn rejoining_counts_as_arrival() {
+        let mut p = Pairing {
+            showing: None,
+            clients: Vec::new(),
+        };
+        let t0 = Instant::now();
+        let phone: IpAddr = "10.42.0.20".parse().unwrap();
+        assert!(p.seen(phone, t0, true));
+        p.photo_taken("A", t0 + Duration::from_secs(40));
+        // Still connected, just using the page: no new pairing.
+        assert!(!p.seen(phone, t0 + Duration::from_secs(45), false));
+        assert_eq!(p.photos_of(phone), Vec::<String>::new());
+        // Left and joined again a minute later (fresh lease): paired at once.
+        assert!(p.seen(phone, t0 + Duration::from_secs(60), true));
+        assert_eq!(p.photos_of(phone), vec!["A"]);
+        // More requests from the same join do not count again.
+        assert!(!p.seen(phone, t0 + Duration::from_secs(62), true));
+    }
+
+    #[test]
+    fn lease_age_from_dnsmasq_file() {
+        let ip: IpAddr = "10.42.0.23".parse().unwrap();
+        let text = "1767000000 aa:bb:cc:dd:ee:01 10.42.0.22 * 01:aa\n\
+                    1767003590 aa:bb:cc:dd:ee:02 10.42.0.23 iPhone 01:bb\n";
+        // Lease started at 1767003590 - 3600 = 1766999990.
+        assert_eq!(lease_age_in(text, ip, 1766999995), Some(5));
+        assert_eq!(
+            lease_age_in(text, "10.42.0.99".parse().unwrap(), 1766999995),
+            None
+        );
+        assert_eq!(lease_age_in("garbage\n", ip, 1), None);
     }
 
     #[test]

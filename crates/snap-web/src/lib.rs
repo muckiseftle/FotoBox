@@ -126,6 +126,7 @@ pub fn router(state: AppState) -> Router {
         .route("/hotspot/settings", get(hotspot::get_settings))
         .route("/hotspot/qr", get(hotspot::qr))
         .route("/hotspot/pairing", get(hotspot::pairing_status))
+        .route("/hotspot/arrivals", get(hotspot::arrival_log))
         .route("/airdrop", get(airdrop::status))
         .route("/airdrop/look", post(airdrop::look))
         .route("/airdrop/send", post(airdrop::send))

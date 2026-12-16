@@ -284,6 +284,15 @@ export interface WifiNetwork {
   in_use: boolean;
 }
 
+export interface HotspotArrival {
+  at: string;
+  ip: string;
+  first: string;
+  lease_to_request: number | null;
+  request_to_page: number | null;
+  paired: boolean;
+}
+
 export interface NetworkInfo {
   ips: string[];
   /** Address chosen by the admin (empty = automatic). */
@@ -587,6 +596,7 @@ export const api = {
   drives: () => request<{ drives: Drive[] }>('/api/drives'),
   ejectDrive: (device: string) => request<{ ok: boolean }>('/api/drives/eject', json('POST', { device })),
 
+  hotspotArrivals: () => request<{ arrivals: HotspotArrival[] }>('/api/hotspot/arrivals'),
   airdropDiagnose: () => request<Record<string, unknown>>('/api/airdrop/diagnose'),
 
   // Network (WiFi cards)
