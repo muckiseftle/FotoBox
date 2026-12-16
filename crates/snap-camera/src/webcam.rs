@@ -10,8 +10,17 @@
 use crate::{CameraBackend, CameraError, CameraInfo, CaptureResult};
 use image::{ImageEncoder, RgbImage};
 use nokhwa::pixel_format::RgbFormat;
-use nokhwa::utils::{CameraIndex, RequestedFormat, RequestedFormatType};
-use nokhwa::Camera;
+use nokhwa::utils::{CameraIndex, FrameFormat, RequestedFormat, RequestedFormatType};
+use nokhwa::{Buffer, Camera};
+use std::time::{Duration, Instant};
+
+/// Live-view frames wider than this are scaled down before sending.
+const PREVIEW_MAX_WIDTH: u32 = 1280;
+/// MJPEG frames up to this width go to the browser untouched.
+const PASSTHROUGH_MAX_WIDTH: u32 = 1920;
+/// A read that returns faster than this was already waiting in the driver's
+/// queue, i.e. it is an old frame.
+const QUEUED_FRAME: Duration = Duration::from_millis(4);
 
 pub struct WebcamCamera {
     cam: Camera,
@@ -33,14 +42,48 @@ impl WebcamCamera {
             std::thread::sleep(std::time::Duration::from_millis(300));
         }
 
-        let format =
-            RequestedFormat::new::<RgbFormat>(RequestedFormatType::AbsoluteHighestResolution);
-        let mut cam = Camera::new(CameraIndex::Index(index), format)
-            .map_err(|e| CameraError::Backend(format!("Webcam öffnen: {e}")))?;
-        cam.open_stream()
-            .map_err(|e| CameraError::Backend(format!("Webcam-Stream: {e}")))?;
-        let model = cam.info().human_name();
-        Ok(Self { cam, model })
+        // The highest resolution that still runs at 30 fps (usually MJPEG):
+        // the absolute maximum is often an uncompressed mode at 5 fps or less,
+        // which makes the live view lag by a fraction of a second.
+        let mut last_err = String::new();
+        for kind in [
+            RequestedFormatType::HighestFrameRate(30),
+            RequestedFormatType::AbsoluteHighestResolution,
+        ] {
+            let format = RequestedFormat::new::<RgbFormat>(kind);
+            let opened = Camera::new(CameraIndex::Index(index), format).and_then(|mut cam| {
+                cam.open_stream()?;
+                Ok(cam)
+            });
+            match opened {
+                Ok(cam) => {
+                    let model = cam.info().human_name();
+                    tracing::info!("Webcam {model}: {}", cam.camera_format());
+                    return Ok(Self { cam, model });
+                }
+                Err(e) => last_err = e.to_string(),
+            }
+        }
+        Err(CameraError::Backend(format!("Webcam öffnen: {last_err}")))
+    }
+
+    /// The newest frame: frames that were queued while we were busy are
+    /// skipped, so the live view never shows the past.
+    fn latest(&mut self) -> Result<Buffer, CameraError> {
+        let mut frame = None;
+        for _ in 0..6 {
+            let started = Instant::now();
+            let f = self
+                .cam
+                .frame()
+                .map_err(|e| CameraError::Backend(format!("Frame: {e}")))?;
+            let waited = started.elapsed() >= QUEUED_FRAME;
+            frame = Some(f);
+            if waited {
+                break;
+            }
+        }
+        Ok(frame.expect("at least one frame read"))
     }
 }
 
@@ -75,8 +118,15 @@ impl CameraBackend for WebcamCamera {
         }
     }
 
+    fn paces_preview(&self) -> bool {
+        true
+    }
+
     fn capture(&mut self) -> Result<CaptureResult, CameraError> {
-        let img = grab(&mut self.cam)?;
+        let img = self
+            .latest()?
+            .decode_image::<RgbFormat>()
+            .map_err(|e| CameraError::Backend(format!("Decode: {e}")))?;
         let (width, height) = (img.width(), img.height());
         Ok(CaptureResult {
             jpeg: encode(&img, 90)?,
@@ -86,25 +136,31 @@ impl CameraBackend for WebcamCamera {
     }
 
     fn preview_frame(&mut self) -> Result<Vec<u8>, CameraError> {
-        let img = grab(&mut self.cam)?;
+        let frame = self.latest()?;
+        if frame.source_frame_format() == FrameFormat::MJPEG
+            && frame.resolution().width() <= PASSTHROUGH_MAX_WIDTH
+        {
+            if let Some(jpeg) = crate::mjpeg::complete_frame(frame.buffer()) {
+                return Ok(jpeg.into_owned());
+            }
+        }
+        let img = frame
+            .decode_image::<RgbFormat>()
+            .map_err(|e| CameraError::Backend(format!("Decode: {e}")))?;
         // Downscale wide frames to keep the live stream light.
-        let img = if img.width() > 960 {
-            let h = img.height() * 960 / img.width().max(1);
-            image::imageops::resize(&img, 960, h.max(1), image::imageops::FilterType::Triangle)
+        let img = if img.width() > PREVIEW_MAX_WIDTH {
+            let h = img.height() * PREVIEW_MAX_WIDTH / img.width().max(1);
+            image::imageops::resize(
+                &img,
+                PREVIEW_MAX_WIDTH,
+                h.max(1),
+                image::imageops::FilterType::Triangle,
+            )
         } else {
             img
         };
-        encode(&img, 70)
+        encode(&img, 75)
     }
-}
-
-fn grab(cam: &mut Camera) -> Result<RgbImage, CameraError> {
-    let frame = cam
-        .frame()
-        .map_err(|e| CameraError::Backend(format!("Frame: {e}")))?;
-    frame
-        .decode_image::<RgbFormat>()
-        .map_err(|e| CameraError::Backend(format!("Decode: {e}")))
 }
 
 fn encode(img: &RgbImage, quality: u8) -> Result<Vec<u8>, CameraError> {

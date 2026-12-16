@@ -20,6 +20,11 @@ Das Frontend wird nach `crates/snap-web/assets` gebaut und per `rust-embed` eing
 - `third_party/` ist **GPL-Fremdcode** (NekoDrop-Engine GPL-2.0, filin GPL-3.0) mit eigenen
   Workspaces. Nie als Abhängigkeit in SnapStation-Crates einbinden; Änderungen in der
   jeweiligen `UPSTREAM.md` und bei der Engine in `patches/snapstation.patch` festhalten.
+- Events: Fotos hängen über `photos.session_id` an einem Event (`sessions`-Tabelle);
+  `events::active()` liefert das aktive Event – neue Aufnahmen und alle Gästelisten nur darüber.
+  ZIP-Export: `zipstore.rs` (stored, streamend, ZIP64), USB: `drives.rs` (lsblk + udisksctl).
+- Netzwerk-Seite: `wifi.rs` (nmcli). Rechte für den Dienstbenutzer kommen aus
+  `packaging/deb/root/usr/share/polkit-1/rules.d/50-snapstation.rules`.
 - Läuft der Server mit `SNAP_UPDATE_REQUEST`, installiert nicht die App sich selbst, sondern das
   System (`/api/update/apply` legt nur die Anforderungsdatei an).
 

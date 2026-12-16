@@ -208,23 +208,119 @@ export interface AirdropStatus {
   send: AirdropSend | null;
 }
 
-export interface NetworkInfo {
-  ips: string[];
-  selected: string;
+export interface EventInfo {
+  ulid: string;
+  name: string;
+  created_at: string;
 }
 
-// Configured public host for QR/download links (empty = use the kiosk's host).
+export interface EventSummary extends EventInfo {
+  photo_count: number;
+  last_photo_at: string | null;
+}
+
+export interface CurrentEvent {
+  event: EventInfo;
+  photo_count: number;
+  /** The admin still has to confirm (or switch) the event after this start. */
+  confirm_needed: boolean;
+}
+
+export interface EventList {
+  active: string;
+  prompt: boolean;
+  events: EventSummary[];
+}
+
+export interface Drive {
+  device: string;
+  name: string;
+  size: number;
+  fstype: string;
+  mountpoint: string | null;
+  managed: boolean;
+}
+
+export interface ExportJob {
+  running: boolean;
+  event: string;
+  drive: string;
+  done: number;
+  total: number;
+  bytes: number;
+  files: string[];
+  error: string | null;
+  skipped: number;
+}
+
+export interface WifiCard {
+  device: string;
+  driver: string;
+  usb: boolean;
+  state: string;
+  connection: string;
+  role: 'client' | 'hotspot' | 'airdrop' | 'free' | 'off';
+  ap: boolean;
+  airdrop_modes: boolean;
+  modes_known: boolean;
+  airdrop_support: 'verified' | 'unsupported' | 'unknown';
+}
+
+export interface WifiOverview {
+  available: boolean;
+  cards: WifiCard[];
+  wired: { device: string; state: string; connection: string }[];
+  hotspot_iface: string;
+  airdrop_iface: string;
+  hotspot_enabled: boolean;
+  airdrop_enabled: boolean;
+  addresses: string[];
+}
+
+export interface WifiNetwork {
+  ssid: string;
+  signal: number;
+  secured: boolean;
+  in_use: boolean;
+}
+
+export interface NetworkInfo {
+  ips: string[];
+  /** Address chosen by the admin (empty = automatic). */
+  selected: string;
+  /** Automatic address (empty = the booth is in no network). */
+  auto: string;
+}
+
+/** Whether this page runs on the booth itself (kiosk browser on localhost). */
+export function onBoothDevice(): boolean {
+  const host = location.hostname.replace(/^\[|\]$/g, '');
+  return host === 'localhost' || host === '::1' || host.startsWith('127.') || host.endsWith('.localhost');
+}
+
+// Host phones reach the booth at, for QR/download links (empty = unknown).
 let publicHost = '';
 export function setPublicHost(host: string): void {
   publicHost = host || '';
 }
-/** Base origin used in QR/download links — the chosen LAN IP if set. */
+/** Pick the link host from the network info (admin choice, else automatic). */
+export function linkHost(n: NetworkInfo | null | undefined): string {
+  return n ? n.selected || n.auto : '';
+}
+/**
+ * Base origin used in QR/download links. Never `localhost`: a phone that
+ * scans such a link would look for the photo on itself.
+ */
 function publicBase(): string {
   if (publicHost) {
     const port = location.port ? `:${location.port}` : '';
     return `${location.protocol}//${publicHost}${port}`;
   }
-  return location.origin;
+  return onBoothDevice() ? '' : location.origin;
+}
+/** Whether a photo QR code would work for a guest's phone right now. */
+export function shareReachable(): boolean {
+  return publicBase() !== '';
 }
 
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
@@ -469,11 +565,45 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(c),
     }),
-  backupTargets: () => request<{ targets: string[] }>('/api/backup/targets'),
-  backup: (path: string) =>
-    request<{ copied: number; total: number; path: string }>('/api/backup', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ path }),
-    }),
+
+  // Events
+  currentEvent: () => request<CurrentEvent>('/api/events/current'),
+  events: () => request<EventList>('/api/events'),
+  createEvent: (name: string) =>
+    request<{ ok: boolean; ulid: string }>('/api/events', json('POST', { name })),
+  activateEvent: (ulid: string) =>
+    request<{ ok: boolean }>(`/api/events/${ulid}/activate`, { method: 'POST' }),
+  confirmEvent: () => request<{ ok: boolean }>('/api/events/confirm', { method: 'POST' }),
+  renameEvent: (ulid: string, name: string) =>
+    request<{ ok: boolean }>(`/api/events/${ulid}`, json('PUT', { name })),
+  deleteEvent: (ulid: string) =>
+    request<{ ok: boolean; photos: number }>(`/api/events/${ulid}`, { method: 'DELETE' }),
+  setEventPrompt: (prompt: boolean) =>
+    request<{ ok: boolean }>('/api/events/prompt', json('POST', { prompt })),
+  eventZipUrl: (ulid: string) => `/api/events/${ulid}/export.zip`,
+  exportEvent: (ulid: string, device: string) =>
+    request<{ ok: boolean }>(`/api/events/${ulid}/export`, json('POST', { device })),
+  exportStatus: () => request<{ job: ExportJob | null }>('/api/events/export'),
+  drives: () => request<{ drives: Drive[] }>('/api/drives'),
+  ejectDrive: (device: string) => request<{ ok: boolean }>('/api/drives/eject', json('POST', { device })),
+
+  airdropDiagnose: () => request<Record<string, unknown>>('/api/airdrop/diagnose'),
+
+  // Network (WiFi cards)
+  wifi: () => request<WifiOverview>('/api/network/wifi'),
+  wifiScan: (device: string) =>
+    request<{ networks: WifiNetwork[] }>(`/api/network/wifi/scan?device=${encodeURIComponent(device)}`),
+  wifiConnect: (device: string, ssid: string, password: string) =>
+    request<{ ok: boolean }>('/api/network/wifi/connect', json('POST', { device, ssid, password })),
+  wifiDisconnect: (device: string) =>
+    request<{ ok: boolean }>('/api/network/wifi/disconnect', json('POST', { device })),
+  setWifiRoles: (hotspot_iface: string, airdrop_iface: string) =>
+    request<{ ok: boolean }>('/api/network/roles', json('POST', { hotspot_iface, airdrop_iface })),
+
+  changePassword: (current: string, next: string) =>
+    request<{ ok: boolean }>('/api/admin/password', json('POST', { current, new: next })),
 };
+
+function json(method: string, body: unknown): RequestInit {
+  return { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) };
+}

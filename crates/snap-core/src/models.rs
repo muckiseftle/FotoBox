@@ -78,6 +78,38 @@ impl Photo {
         row.ok_or(crate::Error::NotFound)
     }
 
+    /// Photos of one event, most recent first, paginated.
+    pub async fn list_event(db: &Db, event_id: i64, limit: i64, offset: i64) -> Result<Vec<Photo>> {
+        Ok(sqlx::query_as(
+            "SELECT * FROM photos WHERE session_id = ?
+             ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?",
+        )
+        .bind(event_id)
+        .bind(limit)
+        .bind(offset)
+        .fetch_all(db)
+        .await?)
+    }
+
+    /// All photos of one event in the order they were taken (for exports).
+    pub async fn all_of_event(db: &Db, event_id: i64) -> Result<Vec<Photo>> {
+        Ok(
+            sqlx::query_as("SELECT * FROM photos WHERE session_id = ? ORDER BY created_at, id")
+                .bind(event_id)
+                .fetch_all(db)
+                .await?,
+        )
+    }
+
+    /// Number of photos in one event.
+    pub async fn count_event(db: &Db, event_id: i64) -> Result<i64> {
+        let (n,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM photos WHERE session_id = ?")
+            .bind(event_id)
+            .fetch_one(db)
+            .await?;
+        Ok(n)
+    }
+
     /// Total number of photos.
     pub async fn count(db: &Db) -> Result<i64> {
         let (n,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM photos")
@@ -95,6 +127,112 @@ impl Photo {
             .execute(db)
             .await?;
         Ok(photo)
+    }
+}
+
+/// An event (wedding, party, …): every photo belongs to exactly one. Stored in
+/// the `sessions` table of the original schema.
+#[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
+pub struct Event {
+    #[serde(skip)]
+    pub id: i64,
+    pub ulid: String,
+    pub name: String,
+    pub created_at: String,
+}
+
+/// An event with its photo statistics, for the admin list.
+#[derive(Debug, Clone, Serialize, FromRow)]
+pub struct EventSummary {
+    #[serde(skip)]
+    pub id: i64,
+    pub ulid: String,
+    pub name: String,
+    pub created_at: String,
+    pub photo_count: i64,
+    /// When the newest photo was taken (`None` = no photos yet).
+    pub last_photo_at: Option<String>,
+}
+
+impl Event {
+    pub async fn create(db: &Db, name: &str) -> Result<Event> {
+        Ok(
+            sqlx::query_as("INSERT INTO sessions (ulid, name) VALUES (?, ?) RETURNING *")
+                .bind(ids::new_ulid())
+                .bind(name)
+                .fetch_one(db)
+                .await?,
+        )
+    }
+
+    pub async fn by_ulid(db: &Db, ulid: &str) -> Result<Event> {
+        let row: Option<Event> = sqlx::query_as("SELECT * FROM sessions WHERE ulid = ?")
+            .bind(ulid)
+            .fetch_optional(db)
+            .await?;
+        row.ok_or(crate::Error::NotFound)
+    }
+
+    /// The most recently created event, if any.
+    pub async fn newest(db: &Db) -> Result<Option<Event>> {
+        Ok(
+            sqlx::query_as("SELECT * FROM sessions ORDER BY created_at DESC, id DESC LIMIT 1")
+                .fetch_optional(db)
+                .await?,
+        )
+    }
+
+    /// All events, newest first, with photo statistics.
+    pub async fn list(db: &Db) -> Result<Vec<EventSummary>> {
+        Ok(sqlx::query_as(
+            "SELECT s.id, s.ulid, s.name, s.created_at,
+                    COUNT(p.id) AS photo_count, MAX(p.created_at) AS last_photo_at
+             FROM sessions s LEFT JOIN photos p ON p.session_id = s.id
+             GROUP BY s.id
+             ORDER BY s.created_at DESC, s.id DESC",
+        )
+        .fetch_all(db)
+        .await?)
+    }
+
+    pub async fn rename(db: &Db, id: i64, name: &str) -> Result<()> {
+        sqlx::query("UPDATE sessions SET name = ? WHERE id = ?")
+            .bind(name)
+            .bind(id)
+            .execute(db)
+            .await?;
+        Ok(())
+    }
+
+    /// Give photos without an event (taken before events existed) to `id`.
+    pub async fn adopt_orphans(db: &Db, id: i64) -> Result<u64> {
+        Ok(
+            sqlx::query("UPDATE photos SET session_id = ? WHERE session_id IS NULL")
+                .bind(id)
+                .execute(db)
+                .await?
+                .rows_affected(),
+        )
+    }
+
+    /// Delete the event and its photo rows; returns the removed photos so the
+    /// caller can delete their files.
+    pub async fn delete(db: &Db, id: i64) -> Result<Vec<Photo>> {
+        let mut tx = db.begin().await?;
+        let photos: Vec<Photo> = sqlx::query_as("SELECT * FROM photos WHERE session_id = ?")
+            .bind(id)
+            .fetch_all(&mut *tx)
+            .await?;
+        sqlx::query("DELETE FROM photos WHERE session_id = ?")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("DELETE FROM sessions WHERE id = ?")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        Ok(photos)
     }
 }
 

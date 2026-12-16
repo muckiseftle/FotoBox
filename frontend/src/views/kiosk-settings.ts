@@ -47,7 +47,7 @@ export async function renderKioskSettings(app: HTMLElement): Promise<void> {
             qr_logo: qrLogo.input.checked,
             allow_delete_after_capture: delAfter.input.checked,
             allow_delete_gallery: delGallery.input.checked,
-            result_seconds: Number(result.value) || 0,
+            result_seconds: Math.max(0, Math.min(120, Number(result.value) || 0)),
             gallery_idle_seconds: Number(galleryIdle.value) || 0,
           });
           msg.show('Gespeichert', 'success');
@@ -94,9 +94,10 @@ export async function renderKioskSettings(app: HTMLElement): Promise<void> {
         { class: cls.card + ' space-y-2' },
         h('h2', { class: 'font-semibold' }, 'Anzeigedauer & Automatik'),
         numField(
-          'Ergebnis automatisch ausblenden nach (Sekunden, 0 = manuell)',
+          'Foto anzeigen für (Sekunden, 0 = bis jemand „Nochmal“ tippt)',
           result,
-          'Kehrt nach dieser Zeit automatisch zur Live-Ansicht zurück.',
+          'So lange bleibt das Foto mit dem QR-Code nach der Aufnahme stehen, dann geht es zurück zur Live-Ansicht. ' +
+            'Der Kiosk zeigt die verbleibende Zeit; jede Berührung startet sie neu. Empfehlung: 30–45 Sekunden.',
         ),
         numField(
           'Galerie automatisch verlassen nach Inaktivität (Sekunden, 0 = aus)',

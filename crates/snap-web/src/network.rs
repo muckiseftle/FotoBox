@@ -13,7 +13,7 @@ use serde_json::{json, Value};
 use snap_core::settings::{self, keys};
 
 /// All usable IPv4 addresses of the device (no loopback / link-local).
-fn list_ipv4() -> Vec<String> {
+pub(crate) fn list_ipv4() -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     if let Ok(ifas) = local_ip_address::list_afinet_netifas() {
         for (_name, ip) in ifas {
@@ -29,12 +29,32 @@ fn list_ipv4() -> Vec<String> {
     out
 }
 
+/// The address guests most likely reach the booth at: the one on the
+/// interface with the default route (the LAN / venue WiFi), else any other
+/// usable address. Empty when the booth is in no network at all.
+pub(crate) fn auto_host() -> String {
+    if let Ok(std::net::IpAddr::V4(v4)) = local_ip_address::local_ip() {
+        if !v4.is_loopback() && !v4.is_link_local() && !v4.is_unspecified() {
+            return v4.to_string();
+        }
+    }
+    let portal = crate::hotspot::PORTAL_IP.to_string();
+    let ips = list_ipv4();
+    ips.iter()
+        .find(|ip| **ip != portal)
+        .or(ips.first())
+        .cloned()
+        .unwrap_or_default()
+}
+
 #[derive(Serialize)]
 pub struct NetworkInfo {
     /// Detected IPv4 addresses to choose from.
     ips: Vec<String>,
-    /// Currently selected host (empty = automatic / use the kiosk's own host).
+    /// Currently selected host (empty = automatic).
     selected: String,
+    /// The automatic choice (empty = the booth is in no network).
+    auto: String,
 }
 
 /// Public: the kiosk/gallery need the selected host to build QR links.
@@ -42,6 +62,7 @@ pub async fn get_network(State(st): State<AppState>) -> Result<Json<NetworkInfo>
     Ok(Json(NetworkInfo {
         ips: list_ipv4(),
         selected: settings::get_or(&st.db, keys::PUBLIC_HOST, "").await?,
+        auto: auto_host(),
     }))
 }
 

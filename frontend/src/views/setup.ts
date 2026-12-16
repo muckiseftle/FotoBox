@@ -18,7 +18,7 @@ export async function renderSetup(app: HTMLElement): Promise<void> {
     type: 'text',
     class: cls.input,
     placeholder: 'Event-Name (z. B. Hochzeit Anna & Tom)',
-    value: status?.event_name ?? '',
+    value: status?.event_name && status.event_name !== 'Mein Event' ? status.event_name : '',
   }) as HTMLInputElement;
 
   const language = h(

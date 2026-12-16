@@ -10,7 +10,15 @@ use crate::Result;
 /// Well-known setting keys.
 pub mod keys {
     pub const SETUP_COMPLETE: &str = "setup_complete";
+    /// Name of the active event (kept in sync with the event for older code
+    /// paths and the share pages).
     pub const EVENT_NAME: &str = "event_name";
+    /// ULID of the event new photos go into.
+    pub const ACTIVE_EVENT: &str = "active_event";
+    /// Boot on which the admin last confirmed the event (see `events.rs`).
+    pub const EVENT_CONFIRMED_BOOT: &str = "event_confirmed_boot";
+    /// `"true"`: after every start the kiosk asks the admin which event to use.
+    pub const EVENT_PROMPT: &str = "event_prompt";
     pub const LANGUAGE: &str = "language";
     /// JSON blob: `{ "primary": "#rrggbb", "logo_url": "...", ... }`
     pub const THEME: &str = "theme";
@@ -82,12 +90,16 @@ pub mod keys {
     pub const HOTSPOT_SSID: &str = "hotspot_ssid";
     /// WPA2 password of the guest WiFi (empty = open network).
     pub const HOTSPOT_PASSWORD: &str = "hotspot_password";
+    /// WiFi card for the guest WiFi (empty = the helper picks one).
+    pub const HOTSPOT_IFACE: &str = "hotspot_iface";
 
     // AirDrop (SnapStation-OS with the snapstation-airdrop package).
-    /// `"true"` when the WiFi card does AirDrop (excludes the guest WiFi).
+    /// `"true"` when a WiFi card does AirDrop (with one card: instead of the guest WiFi).
     pub const AIRDROP_ENABLED: &str = "airdrop_enabled";
     /// Sender name the iPhones show.
     pub const AIRDROP_NAME: &str = "airdrop_name";
+    /// WiFi card for AirDrop (empty = the helper picks one).
+    pub const AIRDROP_IFACE: &str = "airdrop_iface";
 
     // Collage / multi-shot.
     /// Allow guests to take a multi-shot collage.

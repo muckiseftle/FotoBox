@@ -103,13 +103,21 @@ pub async fn captive_portal(State(st): State<AppState>, req: Request, next: Next
     };
     // Any request from a phone that just joined pairs it with the photo on
     // the kiosk screen (the connectivity check arrives within a second).
-    pairing().seen(peer, Instant::now());
+    let arrived = pairing().seen(peer, Instant::now());
 
     let host = req
         .headers()
         .get(header::HOST)
         .and_then(|h| h.to_str().ok())
         .unwrap_or("");
+    // For tuning the time until the photo page opens: when did the phone's
+    // first request arrive, and which check was it?
+    if arrived {
+        tracing::info!(
+            "Gäste-WLAN: Handy {peer} meldet sich ({host}{})",
+            req.uri().path()
+        );
+    }
     if !is_own_host(host) {
         let port = st.config.bind.port();
         let target = if port == 80 {
@@ -193,7 +201,8 @@ impl Pairing {
 
     /// Record a request from `ip`; a newly arrived phone is paired with the
     /// photo on screen.
-    fn seen(&mut self, ip: IpAddr, now: Instant) {
+    /// Note a request from `ip`; true when the phone (re)arrived.
+    fn seen(&mut self, ip: IpAddr, now: Instant) -> bool {
         let arrived = match self.clients.iter_mut().find(|c| c.ip == ip) {
             Some(c) => {
                 let gap = now.duration_since(c.last_seen) >= ARRIVAL_GAP;
@@ -220,6 +229,7 @@ impl Pairing {
         if arrived {
             self.claim(ip, now);
         }
+        arrived
     }
 
     /// Pair `ip` with the photo on screen. Returns whether there was one.
@@ -425,9 +435,9 @@ pub async fn set_hotspot(
 ) -> Result<Json<Value>, ApiError> {
     let ssid = req.ssid.trim();
     validate(ssid, &req.password)?;
-    if req.enabled && req.airdrop {
+    if req.enabled && req.airdrop && crate::wifi::card_count().await < 2 {
         return Err(ApiError::bad_request(
-            "Gäste-WLAN und AirDrop gehen nicht gleichzeitig – die WLAN-Karte kann nur eines.",
+            "Gäste-WLAN und AirDrop gleichzeitig brauchen zwei WLAN-Karten (z. B. einen USB-Stick dazu).",
         ));
     }
     if req.airdrop && !crate::airdrop::available() {
@@ -457,31 +467,31 @@ pub async fn set_hotspot(
         settings::set(&st.db, keys::AIRDROP_NAME, name).await?;
     }
 
-    if let Some(cfg) = managed_config_file() {
-        crate::airdrop::clear_radio_status().await;
-        write_helper_config(&cfg, req.enabled, req.airdrop, ssid, &req.password).await?;
-    }
+    push_helper_config(&st).await?;
     crate::airdrop::settings_changed();
     Ok(Json(json!({ "ok": true })))
 }
 
-/// Hand the settings to the root helper: drop the stale status, then replace
-/// the config atomically (the systemd path unit fires on the rename).
-async fn write_helper_config(
-    cfg: &std::path::Path,
-    enabled: bool,
-    airdrop: bool,
-    ssid: &str,
-    password: &str,
-) -> Result<(), ApiError> {
+/// Hand the stored settings to the root helper (SnapStation-OS only): drop
+/// the stale status, then replace the config atomically (the systemd path
+/// unit fires on the rename).
+pub(crate) async fn push_helper_config(st: &AppState) -> Result<(), ApiError> {
+    let Some(cfg) = managed_config_file() else {
+        return Ok(());
+    };
+    let s = load(st).await?;
+    let airdrop = settings::get_or(&st.db, keys::AIRDROP_ENABLED, "false").await? == "true";
     let body = serde_json::to_vec_pretty(&json!({
-        "enabled": enabled,
+        "enabled": s.enabled,
         "airdrop": airdrop,
-        "ssid": ssid,
-        "password": password,
+        "ssid": s.ssid,
+        "password": s.password,
+        "hotspot_iface": settings::get_or(&st.db, keys::HOTSPOT_IFACE, "").await?,
+        "airdrop_iface": settings::get_or(&st.db, keys::AIRDROP_IFACE, "").await?,
     }))
     .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    let _ = tokio::fs::remove_file(status_file(cfg)).await;
+    crate::airdrop::clear_radio_status().await;
+    let _ = tokio::fs::remove_file(status_file(&cfg)).await;
     let tmp = cfg.with_extension("json.tmp");
     tokio::fs::write(&tmp, body).await?;
     #[cfg(unix)]
@@ -489,7 +499,7 @@ async fn write_helper_config(
         use std::os::unix::fs::PermissionsExt;
         tokio::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600)).await?;
     }
-    tokio::fs::rename(&tmp, cfg).await?;
+    tokio::fs::rename(&tmp, &cfg).await?;
     Ok(())
 }
 
@@ -638,7 +648,8 @@ pub async fn portal_page(State(st): State<AppState>, req: Request) -> Result<Res
             mine.push(p);
         }
     }
-    let recent = Photo::list(&st.db, if gallery { 25 } else { 1 }, 0).await?;
+    let active = crate::events::active(&st).await?;
+    let recent = Photo::list_event(&st.db, active.id, if gallery { 25 } else { 1 }, 0).await?;
     let others: Vec<Photo> = recent
         .into_iter()
         .filter(|p| !mine.iter().any(|m| m.token == p.token))
@@ -700,7 +711,7 @@ fn render_portal(v: &PortalView) -> String {
             let tok = esc(&p.token);
             format!(
                 r#"<p class="kicker">{hero_label}</p>
-  <img class="photo" src="/p/{tok}" alt="{hero_label}"/>
+  <img id="hero" class="photo" src="/p/{tok}/thumb" alt="{hero_label}"/>
   <div class="actions">
     <button id="save" class="btn" type="button" data-token="{tok}">{l_save}</button>
     <a class="btn ghost" href="/portal/download/{tok}">{l_download}</a>
@@ -791,13 +802,24 @@ fn render_portal(v: &PortalView) -> String {
 (function(){{
   var save=document.getElementById('save');
   if(save){{
-    var tok=save.getAttribute('data-token');
-    save.addEventListener('click',async function(){{
-      try{{
-        var res=await fetch('/p/'+tok);var blob=await res.blob();
-        var file=new File([blob],'snapstation-'+tok.slice(0,8)+'.jpg',{{type:blob.type||'image/jpeg'}});
-        if(navigator.canShare&&navigator.canShare({{files:[file]}})){{await navigator.share({{files:[file]}});return;}}
-      }}catch(e){{if(e&&e.name==='AbortError')return;}}
+    var tok=save.getAttribute('data-token'),file=null;
+    // Load the photo right away: iOS only opens the share sheet ("Save
+    // Image" puts it straight into Photos) when share() runs in the tap itself.
+    // The page shows the small preview at once; the full photo follows in
+    // the background (one download for both the picture and saving).
+    fetch('/p/'+tok).then(function(r){{return r.blob();}}).then(function(b){{
+      file=new File([b],'snapstation-'+tok.slice(0,8)+'.jpg',{{type:b.type||'image/jpeg'}});
+      var hero=document.getElementById('hero');
+      if(hero)hero.src=URL.createObjectURL(b);
+    }}).catch(function(){{}});
+    var canShare=function(){{return !!(file&&navigator.canShare&&navigator.canShare({{files:[file]}}));}};
+    save.addEventListener('click',function(){{
+      if(canShare()){{
+        navigator.share({{files:[file]}}).catch(function(e){{
+          if(!e||e.name!=='AbortError')location.href='/portal/download/'+tok;
+        }});
+        return;
+      }}
       location.href='/portal/download/'+tok;
     }});
   }}

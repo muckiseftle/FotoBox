@@ -9,6 +9,7 @@
 //! gphoto2 DSLR backend is compiled only on Linux.
 
 pub mod actor;
+pub mod mjpeg;
 pub mod mock;
 pub mod webcam;
 
@@ -144,4 +145,11 @@ pub trait CameraBackend {
 
     /// Grab a single live-view preview frame as JPEG bytes.
     fn preview_frame(&mut self) -> Result<Vec<u8>, CameraError>;
+
+    /// Whether [`preview_frame`](Self::preview_frame) already waits for the
+    /// camera's own frame clock (a streaming webcam). The actor then reads
+    /// frames back to back instead of adding its own pause.
+    fn paces_preview(&self) -> bool {
+        false
+    }
 }

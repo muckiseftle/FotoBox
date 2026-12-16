@@ -83,6 +83,20 @@ const ICONS = {
   laptop: [
     'M20 16V7a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v9m16 0H4m16 0 1.28 2.55a1 1 0 0 1-.9 1.45H3.62a1 1 0 0 1-.9-1.45L4 16',
   ],
+  plus: ['M5 12h14', 'M12 5v14'],
+  pencil: [
+    'M21.17 6.81a1 1 0 0 0-3.99-3.99L3.84 16.17a2 2 0 0 0-.5.83l-1.32 4.35a.5.5 0 0 0 .62.62l4.35-1.32a2 2 0 0 0 .83-.5z',
+    'm15 5 4 4',
+  ],
+  drive: [
+    'M22 12H2',
+    'M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z',
+    'M6 16h.01',
+    'M10 16h.01',
+  ],
+  eject: ['M5 19h14', 'm12 5-7 9h14z'],
+  calendar: ['M8 2v4', 'M16 2v4', 'M3 6a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z', 'M3 10h18'],
+  lock: ['M5 11h14a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2z', 'M7 11V7a5 5 0 0 1 10 0v4'],
   refresh: [
     'M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8',
     'M21 3v5h-5',
@@ -287,7 +301,9 @@ export function page(active: 'gallery' | 'admin', ...content: (Node | string)[])
 /** Admin section identifiers for the sidebar. */
 export type AdminKey =
   | 'dashboard'
-  | 'setup'
+  | 'events'
+  | 'general'
+  | 'network'
   | 'camera'
   | 'capture'
   | 'collage'
@@ -306,7 +322,9 @@ export function adminPage(active: AdminKey, ...content: (Node | string)[]): HTML
       title: 'Allgemein',
       items: [
         { key: 'dashboard', href: '#/admin', label: 'Übersicht' },
-        { key: 'setup', href: '#/setup', label: 'Allgemein' },
+        { key: 'events', href: '#/events', label: 'Events & Export' },
+        { key: 'general', href: '#/general', label: 'Allgemein' },
+        { key: 'network', href: '#/network', label: 'Netzwerk' },
       ],
     },
     {
@@ -330,7 +348,7 @@ export function adminPage(active: AdminKey, ...content: (Node | string)[]): HTML
       items: [
         { key: 'design', href: '#/design', label: 'Design' },
         { key: 'kiosk', href: '#/kiosk-settings', label: 'Kiosk' },
-        { key: 'comfort', href: '#/settings', label: 'Diashow & Sicherung' },
+        { key: 'comfort', href: '#/settings', label: 'Diashow' },
       ],
     },
   ];

@@ -54,6 +54,12 @@ bluez
 iw
 nftables
 rfkill
+# Admin → Netzwerk (WLAN) und Export auf USB-Sticks (polkit-Regel im Paket)
+polkitd
+udisks2
+exfatprogs
+ntfs-3g
+dosfstools
 openssh-server
 
 # --- Drucken ----------------------------------------------------------------

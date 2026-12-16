@@ -13,6 +13,8 @@ Type=simple
 ExecStart=/usr/lib/snapstation-airdrop/radio
 Environment=SNAP_AIRDROP_STATUS=/var/lib/snapstation/airdrop-status.json
 EnvironmentFile=-/etc/default/snapstation-airdrop
+# Welche WLAN-Karte (schreibt snapstation-hotspot, Admin → Netzwerk).
+EnvironmentFile=-/run/snapstation-airdrop.env
 Restart=on-failure
 RestartSec=5
 KillMode=mixed

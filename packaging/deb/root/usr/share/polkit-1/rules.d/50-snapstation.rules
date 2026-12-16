@@ -1,0 +1,27 @@
+// SnapStation: der Dienstbenutzer „snapstation“ darf ohne Rückfrage
+//  - WLAN steuern (Admin → Netzwerk: suchen, verbinden, trennen) und
+//  - USB-Datenträger einhängen und auswerfen (Admin → Events & Export).
+// Alles andere bleibt bei den Voreinstellungen von polkit.
+polkit.addRule(function (action, subject) {
+    if (subject.user !== "snapstation") {
+        return polkit.Result.NOT_HANDLED;
+    }
+    var allowed = [
+        "org.freedesktop.NetworkManager.network-control",
+        "org.freedesktop.NetworkManager.wifi.scan",
+        "org.freedesktop.NetworkManager.enable-disable-wifi",
+        "org.freedesktop.NetworkManager.settings.modify.system",
+        "org.freedesktop.NetworkManager.settings.modify.own",
+        "org.freedesktop.udisks2.filesystem-mount",
+        "org.freedesktop.udisks2.filesystem-mount-other-seat",
+        "org.freedesktop.udisks2.filesystem-unmount-others",
+        "org.freedesktop.udisks2.eject-media",
+        "org.freedesktop.udisks2.eject-media-other-seat",
+        "org.freedesktop.udisks2.power-off-drive",
+        "org.freedesktop.udisks2.power-off-drive-other-seat"
+    ];
+    if (allowed.indexOf(action.id) >= 0) {
+        return polkit.Result.YES;
+    }
+    return polkit.Result.NOT_HANDLED;
+});

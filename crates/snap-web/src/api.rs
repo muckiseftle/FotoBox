@@ -6,7 +6,7 @@ use argon2::password_hash::rand_core::OsRng;
 use argon2::password_hash::SaltString;
 use argon2::{Argon2, PasswordHasher};
 use axum::extract::{Path, Query, State};
-use axum::http::{header, HeaderMap, StatusCode};
+use axum::http::{header, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use chrono::Local;
@@ -23,11 +23,13 @@ pub async fn health() -> Json<Value> {
 /// Aggregate status for the admin dashboard: camera, setup state, counts.
 pub async fn status(State(st): State<AppState>) -> Json<Value> {
     let camera_state = st.camera.subscribe_state().borrow().clone();
-    let photo_count = Photo::count(&st.db).await.unwrap_or(0);
+    let event = crate::events::active(&st).await.ok();
+    let photo_count = match &event {
+        Some(ev) => Photo::count_event(&st.db, ev.id).await.unwrap_or(0),
+        None => 0,
+    };
     let setup_complete = settings::is_setup_complete(&st.db).await.unwrap_or(false);
-    let event_name = settings::get_or(&st.db, settings::keys::EVENT_NAME, "")
-        .await
-        .unwrap_or_default();
+    let event_name = event.map(|e| e.name).unwrap_or_default();
 
     Json(json!({
         "version": snap_core::VERSION,
@@ -49,14 +51,15 @@ pub struct Page {
     offset: Option<i64>,
 }
 
-/// Most recent photos first, paginated.
+/// Photos of the active event, most recent first, paginated.
 pub async fn list_photos(
     State(st): State<AppState>,
     Query(p): Query<Page>,
 ) -> Result<Json<Vec<Photo>>, ApiError> {
     let limit = p.limit.unwrap_or(50).clamp(1, 200);
     let offset = p.offset.unwrap_or(0).max(0);
-    Ok(Json(Photo::list(&st.db, limit, offset).await?))
+    let ev = crate::events::active(&st).await?;
+    Ok(Json(Photo::list_event(&st.db, ev.id, limit, offset).await?))
 }
 
 /// Trigger the shutter, store the original + thumbnail, index it in the DB.
@@ -86,10 +89,11 @@ pub async fn capture(State(st): State<AppState>) -> Result<Json<Photo>, ApiError
             .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))??;
     tokio::fs::write(st.config.photos_dir.join(&thumb_rel), &thumb).await?;
 
+    let event = crate::events::active(&st).await?;
     let photo = Photo::insert(
         &st.db,
         NewPhoto {
-            session_id: None,
+            session_id: Some(event.id),
             original_path: orig_rel,
             thumb_path: Some(thumb_rel),
             width: Some(shot.width as i64),
@@ -207,15 +211,14 @@ pub struct SetupForm {
 /// Complete first-run setup: set the admin password and event basics.
 pub async fn setup_submit(
     State(st): State<AppState>,
-    headers: HeaderMap,
     Json(form): Json<SetupForm>,
 ) -> Result<Json<Value>, ApiError> {
-    // First-run setup is open; afterwards only an authenticated admin may change
-    // the credentials (so nobody on the LAN can reset the admin password).
-    if settings::is_setup_complete(&st.db).await? && !crate::auth::is_authed(&st, &headers) {
+    // First-run setup is open exactly once. Afterwards the password is changed
+    // under "Allgemein" (needs the current one), events under "Events".
+    if settings::is_setup_complete(&st.db).await? {
         return Err(ApiError::new(
             StatusCode::FORBIDDEN,
-            "Bereits eingerichtet — bitte als Admin anmelden.",
+            "Bereits eingerichtet — das Passwort lässt sich unter Allgemein ändern.",
         ));
     }
     if form.admin_password.len() < 6 {
@@ -229,7 +232,7 @@ pub async fn setup_submit(
     snap_core::models::admin::set_password_hash(&st.db, &hash).await?;
 
     if let Some(name) = form.event_name {
-        settings::set(&st.db, settings::keys::EVENT_NAME, &name).await?;
+        crate::events::start_first(&st, &name).await?;
     }
     settings::set(
         &st.db,
@@ -248,4 +251,42 @@ fn hash_password(password: &str) -> Result<String, String> {
         .hash_password(password.as_bytes(), &salt)
         .map(|h| h.to_string())
         .map_err(|e| e.to_string())
+}
+
+#[derive(Deserialize)]
+pub struct PasswordChange {
+    current: String,
+    new: String,
+}
+
+/// Change the admin password (needs the current one, not just a session).
+pub async fn change_password(
+    _admin: crate::auth::AdminAuth,
+    State(st): State<AppState>,
+    Json(req): Json<PasswordChange>,
+) -> Result<Json<Value>, ApiError> {
+    use argon2::{PasswordHash, PasswordVerifier};
+    let hash = snap_core::models::admin::password_hash(&st.db)
+        .await?
+        .ok_or_else(|| ApiError::bad_request("Noch kein Passwort gesetzt."))?;
+    let parsed = PasswordHash::new(&hash)
+        .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    if Argon2::default()
+        .verify_password(req.current.as_bytes(), &parsed)
+        .is_err()
+    {
+        return Err(ApiError::new(
+            StatusCode::FORBIDDEN,
+            "Das aktuelle Passwort stimmt nicht.",
+        ));
+    }
+    if req.new.chars().count() < 6 {
+        return Err(ApiError::bad_request(
+            "Das neue Passwort braucht mindestens 6 Zeichen.",
+        ));
+    }
+    let hash =
+        hash_password(&req.new).map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    snap_core::models::admin::set_password_hash(&st.db, &hash).await?;
+    Ok(Json(json!({ "ok": true })))
 }

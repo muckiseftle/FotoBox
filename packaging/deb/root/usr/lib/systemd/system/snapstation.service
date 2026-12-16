@@ -35,6 +35,8 @@ NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=true
 PrivateTmp=true
+# USB-Sticks hängt udisks unter /media/snapstation/… ein; der Export schreibt dorthin.
+ReadWritePaths=-/media -/run/media
 
 [Install]
 WantedBy=multi-user.target

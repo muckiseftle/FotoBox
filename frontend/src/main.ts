@@ -15,6 +15,9 @@ import { renderCamera } from './views/camera';
 import { renderCapture } from './views/capture';
 import { renderCollage } from './views/collage';
 import { renderLogin } from './views/login';
+import { renderEvents } from './views/events';
+import { renderGeneral } from './views/general';
+import { renderNetwork } from './views/network';
 import { applyTheme } from './theme';
 import { initLang } from './i18n';
 
@@ -34,12 +37,17 @@ async function route(): Promise<void> {
       location.hash = '#/setup';
       return;
     }
+    // Setup runs exactly once; afterwards „Allgemein" changes the password.
+    if (setup.complete && hash === '/setup') {
+      location.hash = '#/general';
+      return;
+    }
   } catch {
     // Backend unreachable — fall through so the view can show an error.
   }
 
   // Admin routes require an authenticated session.
-  const adminRoutes = ['/admin', '/camera', '/capture', '/collage', '/kiosk-settings', '/chroma', '/print', '/design', '/share', '/settings'];
+  const adminRoutes = ['/admin', '/camera', '/capture', '/collage', '/kiosk-settings', '/chroma', '/print', '/design', '/share', '/settings', '/events', '/general', '/network'];
   if (adminRoutes.includes(hash)) {
     let authed = false;
     try {
@@ -75,6 +83,12 @@ async function route(): Promise<void> {
       return renderShare(app!);
     case '/settings':
       return renderSettings(app!);
+    case '/events':
+      return renderEvents(app!);
+    case '/general':
+      return renderGeneral(app!);
+    case '/network':
+      return renderNetwork(app!);
     case '/setup':
       return renderSetup(app!);
     default:

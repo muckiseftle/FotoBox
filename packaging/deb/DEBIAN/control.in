@@ -4,7 +4,7 @@ Architecture: amd64
 Maintainer: SnapStation <noreply@github.com>
 Installed-Size: @SIZE@
 Depends: libc6 (>= 2.39), libgcc-s1, libgphoto2-6t64 | libgphoto2-6, libssl3t64 | libssl3, cups-client, curl, jq, ca-certificates, systemd
-Recommends: cups, printer-driver-gutenprint, ipp-usb, avahi-daemon, network-manager
+Recommends: cups, printer-driver-gutenprint, ipp-usb, avahi-daemon, network-manager, polkitd, udisks2, exfatprogs, iw
 Section: graphics
 Priority: optional
 Homepage: https://github.com/muckiseftle/FotoBox

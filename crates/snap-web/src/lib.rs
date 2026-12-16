@@ -10,7 +10,9 @@ mod camera;
 mod chroma;
 mod collage;
 mod comfort;
+mod drives;
 mod error;
+mod events;
 mod hotspot;
 mod kiosk;
 mod network;
@@ -19,6 +21,8 @@ mod share;
 mod state;
 mod stream;
 mod update;
+mod wifi;
+mod zipstore;
 
 pub use state::AppState;
 
@@ -33,6 +37,7 @@ use snap_core::{Config, Db};
 use snap_print::PrintService;
 use std::net::SocketAddr;
 use std::sync::Arc;
+use tower_http::compression::predicate::{DefaultPredicate, NotForContentType, Predicate};
 use tower_http::compression::CompressionLayer;
 use tower_http::trace::TraceLayer;
 
@@ -125,6 +130,7 @@ pub fn router(state: AppState) -> Router {
         .route("/airdrop/look", post(airdrop::look))
         .route("/airdrop/send", post(airdrop::send))
         .route("/airdrop/cancel", post(airdrop::cancel))
+        .route("/airdrop/diagnose", get(airdrop::diagnose))
         .route("/share/email", post(share::share_email))
         .route(
             "/email/settings",
@@ -137,8 +143,26 @@ pub fn router(state: AppState) -> Router {
             "/comfort",
             get(comfort::get_comfort).post(comfort::set_comfort),
         )
-        .route("/backup/targets", get(comfort::backup_targets))
-        .route("/backup", post(comfort::backup))
+        .route("/events", get(events::list).post(events::create))
+        .route("/events/current", get(events::current))
+        .route("/events/confirm", post(events::confirm_current))
+        .route("/events/prompt", post(events::set_prompt))
+        .route("/events/export", get(events::export_status))
+        .route(
+            "/events/{ulid}",
+            axum::routing::put(events::rename).delete(events::delete),
+        )
+        .route("/events/{ulid}/activate", post(events::activate))
+        .route("/events/{ulid}/export", post(events::export_to_drive))
+        .route("/events/{ulid}/export.zip", get(events::download))
+        .route("/drives", get(events::list_drives))
+        .route("/drives/eject", post(events::eject_drive))
+        .route("/admin/password", post(api::change_password))
+        .route("/network/wifi", get(wifi::overview))
+        .route("/network/wifi/scan", get(wifi::scan))
+        .route("/network/wifi/connect", post(wifi::connect))
+        .route("/network/wifi/disconnect", post(wifi::disconnect))
+        .route("/network/roles", post(wifi::set_roles))
         .route("/update/check", get(update::check))
         .route("/update/apply", post(update::apply))
         // Allow image uploads (backgrounds, logos) larger than the 2 MB default.
@@ -164,7 +188,15 @@ pub fn router(state: AppState) -> Router {
             hotspot::captive_portal,
         ))
         .layer(axum::middleware::from_fn(security_headers))
-        .layer(CompressionLayer::new())
+        // Never compress the live view (the encoder would hold frames back
+        // until its buffer fills) or archives that are already compressed.
+        .layer(
+            CompressionLayer::new().compress_when(
+                DefaultPredicate::new()
+                    .and(NotForContentType::const_new("multipart/"))
+                    .and(NotForContentType::const_new("application/zip")),
+            ),
+        )
         .layer(TraceLayer::new_for_http())
 }
 
@@ -184,6 +216,11 @@ pub async fn serve(
         sessions: std::sync::Arc::new(std::sync::Mutex::new(state::SessionStore::default())),
     };
 
+    // Make sure there is an active event and that photos from before events
+    // existed belong to it.
+    if let Err(e) = events::active(&state).await {
+        tracing::warn!("could not prepare the active event: {}", e.message);
+    }
     // Background retry of any queued e-mails.
     tokio::spawn(share::process_queue(state.clone()));
     // AirDrop engine (only on SnapStation-OS with the snapstation-airdrop package).

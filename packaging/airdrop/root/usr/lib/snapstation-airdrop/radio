@@ -18,6 +18,8 @@ set -uo pipefail
 
 LIB=/usr/lib/snapstation-airdrop
 STATUS=${SNAP_AIRDROP_STATUS:-/var/lib/snapstation/airdrop-status.json}
+# Kopie des Protokolls für die Diagnose im Admin (Teilen → AirDrop).
+RADIO_LOG=${SNAP_AIRDROP_LOG:-/var/lib/snapstation/airdrop-radio.log}
 WIFI_IFACE=${WIFI_IFACE:-}
 # 5 GHz zuerst: iPhones verbringen die meisten AWDL-Zeitfenster auf Kanal 149/44.
 CELL_FREQS=${CELL_FREQS:-"5745 5220 2437"}
@@ -38,7 +40,11 @@ failed=""
 bluetooth=false
 channel=""
 
-log() { printf 'snapstation-airdrop: %s\n' "$*" >&2; }
+log() {
+    printf 'snapstation-airdrop: %s\n' "$*" >&2
+    [ -d "$(dirname "$RADIO_LOG")" ] && printf '%s %s\n' "$(date +%T)" "$*" >>"$RADIO_LOG" 2>/dev/null
+    return 0
+}
 
 write_status() { # state message
     local dir tmp
@@ -58,6 +64,9 @@ die() {
 }
 
 [ "$(id -u)" = 0 ] || { log "muss als root laufen"; exit 2; }
+# Pro Start ein frisches Protokoll (lesbar für den SnapStation-Dienst).
+: >"$RADIO_LOG" 2>/dev/null && chmod 644 "$RADIO_LOG" 2>/dev/null
+log "Start: Kernel $(uname -r)"
 [ -x "$LIB/filin" ] || { write_status error "AirDrop-Funk fehlt ($LIB/filin)."; exit 2; }
 
 # Die erste WLAN-Karte, wenn keine vorgegeben ist.
@@ -76,6 +85,7 @@ fi
 
 phy=$(basename "$(readlink -f "/sys/class/net/$WIFI_IFACE/phy80211")")
 sta_mac=$(cat "/sys/class/net/$WIFI_IFACE/address")
+log "Karte $WIFI_IFACE ($phy, Treiber $(basename "$(readlink -f "/sys/class/net/$WIFI_IFACE/device/driver")"))"
 mkdir -p "$RUN"
 
 firewall_on() {

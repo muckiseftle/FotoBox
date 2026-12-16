@@ -1,5 +1,5 @@
 import { api, type AirdropStatus, type EmailSettings, type HotspotSettings, type NetworkInfo } from '../api';
-import { h, clear, cls, adminPage, statusLine, busy, icon } from '../ui';
+import { h, clear, cls, adminPage, statusLine, busy, icon, label } from '../ui';
 
 function field(label: string, input: HTMLElement): HTMLElement {
   return h(
@@ -10,7 +10,7 @@ function field(label: string, input: HTMLElement): HTMLElement {
   );
 }
 
-type PhoneMode = 'off' | 'wifi' | 'airdrop';
+type PhoneMode = 'off' | 'wifi' | 'airdrop' | 'both';
 const QR_ONLY = 'Gäste bekommen ihr Foto über den QR-Code.';
 
 /** One choice in the "Fotos aufs Handy" radio group. */
@@ -47,9 +47,10 @@ function modeOption(
 }
 
 /** How guests get their photo onto the phone: QR only, the booth's own
- *  guest WiFi (captive portal) or AirDrop. The WiFi card does one at a time. */
-function phoneCard(hs: HotspotSettings, ad: AirdropStatus): HTMLElement {
-  const mode: PhoneMode = ad.enabled ? 'airdrop' : hs.enabled ? 'wifi' : 'off';
+ *  guest WiFi (captive portal) or AirDrop. One WiFi card does one at a time;
+ *  with two cards guest WiFi and AirDrop run side by side. */
+function phoneCard(hs: HotspotSettings, ad: AirdropStatus, cards: number): HTMLElement {
+  const mode: PhoneMode = ad.enabled && hs.enabled ? 'both' : ad.enabled ? 'airdrop' : hs.enabled ? 'wifi' : 'off';
   const off = modeOption('phone-mode', 'off', ['Nur QR-Code'], 'Gäste laden das Foto über das WLAN oder Internet, in dem die Fotobox hängt (QR-Code-Adresse unten).');
   const wifi = modeOption(
     'phone-mode',
@@ -68,7 +69,16 @@ function phoneCard(hs: HotspotSettings, ad: AirdropStatus): HTMLElement {
       : 'Gibt es nur auf dem SnapStation-OS (mit dem Paket snapstation-airdrop).',
     !ad.available,
   );
-  const radios = [off.input, wifi.input, air.input];
+  const both = modeOption(
+    'phone-mode',
+    'both',
+    [icon('wifi', 16), icon('airdrop', 16), 'Gäste-WLAN + AirDrop'],
+    cards >= 2 && ad.available
+      ? 'iPhones bekommen das Foto per AirDrop, alle anderen Handys über das Gäste-WLAN. Braucht zwei WLAN-Karten – die Zuordnung steht unter Netzwerk.'
+      : 'Braucht zwei WLAN-Karten (z. B. einen USB-WLAN-Stick dazu) und das SnapStation-OS mit AirDrop.',
+    !(cards >= 2 && ad.available),
+  );
+  const radios = [off.input, wifi.input, air.input, both.input];
   for (const r of radios) r.checked = r.value === mode;
   const selected = (): PhoneMode => (radios.find((r) => r.checked)?.value as PhoneMode) ?? 'off';
 
@@ -98,7 +108,7 @@ function phoneCard(hs: HotspotSettings, ad: AirdropStatus): HTMLElement {
           'p',
           { class: 'flex gap-2 text-sm text-amber-300 text-pretty' },
           icon('alert', 16, 'mt-0.5'),
-          'Solange das Gäste-WLAN an ist, kann sich die Fotobox nicht selbst mit einem WLAN verbinden. Für Internet und Updates ein LAN-Kabel oder USB-Tethering verwenden. Wer diese Seite über WLAN geöffnet hat, verliert beim Speichern kurz die Verbindung.',
+          'Mit nur einer WLAN-Karte kann sich die Fotobox nicht gleichzeitig selbst mit einem WLAN verbinden. Mit einem zusätzlichen USB-WLAN-Stick geht beides (Admin → Netzwerk). Wer diese Seite über WLAN geöffnet hat, verliert beim Speichern kurz die Verbindung.',
         )
       : '',
     field('WLAN-Name', ssid),
@@ -113,6 +123,29 @@ function phoneCard(hs: HotspotSettings, ad: AirdropStatus): HTMLElement {
     autocomplete: 'off',
     class: cls.input,
   }) as HTMLInputElement;
+  // Diagnosis: what the radio, the engine and the hardware report.
+  const diagOut = h('div', { class: 'space-y-2' });
+  const diagBtn = h('button', { type: 'button', class: cls.ghost }, ...label('Diagnose', 'alert')) as HTMLButtonElement;
+  diagBtn.addEventListener('click', () =>
+    void busy(diagBtn, async () => {
+      try {
+        const d = await api.airdropDiagnose();
+        const text = JSON.stringify(d, null, 2);
+        const blob = new Blob([text], { type: 'application/json' });
+        diagOut.replaceChildren(
+          h('pre', { class: 'max-h-72 overflow-auto rounded-xl bg-black/40 p-3 text-xs text-slate-300 whitespace-pre-wrap break-all' }, text),
+          h(
+            'a',
+            { class: cls.ghost, href: URL.createObjectURL(blob), download: `airdrop-diagnose-${new Date().toISOString().slice(0, 16)}.json` },
+            ...label('Bericht speichern', 'download'),
+          ),
+        );
+      } catch (e) {
+        diagOut.replaceChildren(h('p', { class: 'text-sm text-red-400' }, e instanceof Error ? e.message : 'Fehler'));
+      }
+    }),
+  );
+
   const airFields = h(
     'div',
     { class: 'space-y-3' },
@@ -122,19 +155,26 @@ function phoneCard(hs: HotspotSettings, ad: AirdropStatus): HTMLElement {
       { class: 'space-y-1 ' + cls.muted + ' text-pretty list-disc pl-5' },
       h('li', {}, 'Gäste stellen am iPhone einmal AirDrop auf „Für alle (10 Minuten)“ (Einstellungen → Allgemein → AirDrop). Der Kiosk erklärt das auch.'),
       h('li', {}, 'Die Fotobox nimmt nie etwas an – sie sendet nur ihre eigenen Fotos.'),
-      h('li', {}, 'Beta: hängt von WLAN-Karte und Bluetooth ab. Gebaut und gedacht für die Intel-Karte im Lenovo X13. Vor der Feier mit einem iPhone ausprobieren.'),
+      h('li', {}, 'Beta: hängt von WLAN-Karte und Bluetooth ab. Geprüfte Chips: Intel (iwlwifi) und USB-Sticks mit AR9170 (carl9170). Welcher Chip in der Box steckt, zeigt Admin → Netzwerk. Vor der Feier mit einem iPhone ausprobieren.'),
+    ),
+    h(
+      'div',
+      { class: 'space-y-2' },
+      h('p', { class: cls.muted + ' text-pretty' }, 'Klappt es nicht? Die Diagnose zeigt, was Funk, Bluetooth und WLAN-Karte melden – den Bericht kannst du speichern und weitergeben.'),
+      diagBtn,
+      diagOut,
     ),
     h(
       'p',
       { class: 'flex gap-2 text-sm text-amber-300 text-pretty' },
       icon('alert', 16, 'mt-0.5'),
-      'Solange AirDrop an ist, gehört die WLAN-Karte AirDrop: kein Gäste-WLAN und keine eigene WLAN-Verbindung der Fotobox. Für Internet und Updates ein LAN-Kabel oder USB-Tethering verwenden.',
+      'Die WLAN-Karte, die AirDrop macht, kann nichts anderes. Mit nur einer Karte: kein Gäste-WLAN und keine eigene WLAN-Verbindung – dafür einen USB-WLAN-Stick dazustecken (Admin → Netzwerk) oder ein LAN-Kabel verwenden.',
     ),
   );
 
   const showFields = () => {
-    wifiFields.hidden = selected() !== 'wifi';
-    airFields.hidden = selected() !== 'airdrop';
+    wifiFields.hidden = selected() !== 'wifi' && selected() !== 'both';
+    airFields.hidden = selected() !== 'airdrop' && selected() !== 'both';
   };
   for (const r of radios) r.addEventListener('change', showFields);
   showFields();
@@ -198,6 +238,16 @@ function phoneCard(hs: HotspotSettings, ad: AirdropStatus): HTMLElement {
   const refresh = async (): Promise<boolean> => {
     qrBox.classList.add('hidden');
     const m = selected();
+    if (m === 'both') {
+      const [w, a] = await Promise.all([api.getHotspotSettings(), api.getAirdrop()]);
+      const wPending = showWifi(w);
+      const wText = state.textContent ?? '';
+      const aPending = showAir(a);
+      const aText = state.textContent ?? '';
+      const bad = w.state === 'error' || a.state === 'error';
+      state.show(`WLAN: ${wText} · AirDrop: ${aText}`, bad ? 'error' : wPending || aPending ? 'info' : 'success');
+      return wPending || aPending;
+    }
     if (m === 'airdrop') return showAir(await api.getAirdrop());
     if (m === 'wifi') return showWifi(await api.getHotspotSettings());
     state.show(QR_ONLY);
@@ -231,10 +281,10 @@ function phoneCard(hs: HotspotSettings, ad: AirdropStatus): HTMLElement {
           try {
             const m = selected();
             await api.setHotspot({
-              enabled: m === 'wifi',
+              enabled: m === 'wifi' || m === 'both',
               ssid: ssid.value.trim(),
               password: pass.value,
-              airdrop: m === 'airdrop',
+              airdrop: m === 'airdrop' || m === 'both',
               airdropName: ad.available ? airName.value.trim() : undefined,
             });
             if (await refresh()) follow();
@@ -247,6 +297,7 @@ function phoneCard(hs: HotspotSettings, ad: AirdropStatus): HTMLElement {
   ) as HTMLButtonElement;
 
   if (mode === 'off') state.show(QR_ONLY);
+  else if (mode === 'both') void refresh().then((p) => p && follow());
   else if (mode === 'airdrop' ? showAir(ad) : showWifi(hs)) follow();
 
   return h(
@@ -256,10 +307,11 @@ function phoneCard(hs: HotspotSettings, ad: AirdropStatus): HTMLElement {
     h(
       'fieldset',
       { class: 'space-y-2' },
-      h('legend', { class: cls.muted + ' mb-2 text-pretty' }, 'Wie kommt das Foto zum Gast? Die WLAN-Karte der Fotobox kann nur eines davon gleichzeitig.'),
+      h('legend', { class: cls.muted + ' mb-2 text-pretty' }, 'Wie kommt das Foto zum Gast? Eine WLAN-Karte kann nur eines davon gleichzeitig.'),
       off.el,
       wifi.el,
       air.el,
+      both.el,
     ),
     wifiFields,
     airFields,
@@ -297,6 +349,10 @@ export async function renderShare(app: HTMLElement): Promise<void> {
     app.append(adminPage('share', h('p', { class: 'text-red-400' }, String(e))));
     return;
   }
+  const cards = await api
+    .wifi()
+    .then((w) => w.cards.length)
+    .catch(() => 0);
 
   // ---- QR address (which IP the QR / download links point to) ----
   const ipSel = h(
@@ -365,7 +421,7 @@ export async function renderShare(app: HTMLElement): Promise<void> {
     adminPage(
       'share',
       h('h1', { class: 'text-xl font-bold mb-4' }, 'Teilen'),
-      phoneCard(hs, ad),
+      phoneCard(hs, ad, cards),
       h(
         'div',
         { class: cls.card + ' mb-6 space-y-3' },

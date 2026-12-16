@@ -27,7 +27,8 @@ am Kiosk-Bildschirm genauso wie vom Handy aus.
 - **Teilen** – QR-Download + mobile Download-Seite, E-Mail-Versand (SMTP, mit Offline-Warteschlange)
 - **Galerie & Diashow** – durchblätterbare Galerie, Bildschirmschoner-Diashow nach Leerlauf
 - **Branding** – Primärfarbe, Logo, Event-Titel live anpassbar
-- **Komfort** – Mehrsprachig (DE/EN), Backup/Export aller Fotos, PWA (auf dem Handy installierbar)
+- **Events** – getrennte Events (beim Start wählen), Export pro Event als ZIP – Download oder direkt auf USB-Stick
+- **Komfort** – Mehrsprachig (DE/EN), PWA (auf dem Handy installierbar)
 - **Admin** – passwortgeschütztes Dashboard mit Seitenmenü; Kamera-, Chroma-, Druck-, Design- & Komfort-Einstellungen
 
 ## 🚀 Schnellstart

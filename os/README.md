@@ -44,18 +44,47 @@ automatische Updates an/aus, **Firmware-/BIOS-Updates**, Drucker automatisch
 einrichten, Anzeige drehen/vergrößern, Protokolle, Fernwartung per SSH,
 Neustart/Ausschalten.
 
+## Events, Export und Admin-Zugang
+
+- **Events:** Jede Feier ist ein eigenes Event mit eigenen Fotos (Admin →
+  **Events & Export**). Nach jedem Start fragt die Kiosk-Ansicht, welches
+  Event läuft – weiter, ein anderes fortsetzen oder neu anlegen. Das geht nur
+  mit dem Admin-Passwort; abschaltbar unter Events & Export.
+- **Export:** pro Event als **ZIP** – direkt herunterladen oder auf einen
+  **USB-Stick/USB-Festplatte** schreiben (Ordner `SnapStation`). Die Fotos
+  werden ohne erneute Kompression gepackt; auf FAT32-Sticks teilt die Box das
+  ZIP in Teile unter 4 GB. Danach **Sicher entfernen** tippen.
+- **Admin am Kiosk:** Wer in der Kiosk-Ansicht ist, ist am Gerät abgemeldet –
+  Gäste sehen beim Zahnrad nur die Anmeldung. Das Passwort ändert man unter
+  **Allgemein** (mit dem alten Passwort).
+- **Netzwerk:** Admin → **Netzwerk** verbindet die Box mit einem WLAN und
+  legt fest, welche WLAN-Karte Gäste-WLAN bzw. AirDrop macht. Mit zwei Karten
+  (z. B. ein USB-WLAN-Stick dazu) laufen Internet-WLAN, Gäste-WLAN und AirDrop
+  nebeneinander. Die Rechte dafür (NetworkManager, udisks) gibt die
+  polkit-Regel `/usr/share/polkit-1/rules.d/50-snapstation.rules` nur dem
+  Dienstbenutzer `snapstation`.
+
 ## Fotos aufs Handy: Gäste-WLAN
 
 Admin → **Teilen** → **Gäste-WLAN** einschalten. Die Fotobox öffnet dann ein
 eigenes WLAN (Standardname `SnapStation-Fotos`, zufälliges Passwort) – kein
 Internet und kein Router nötig.
 
-1. Nach der Aufnahme zeigt der Kiosk **einen** QR-Code.
+1. Nach der Aufnahme zeigt der Kiosk **einen** QR-Code (WLAN) mit drei
+   Schritten.
 2. Der Gast hält die Handy-Kamera darauf und tippt „Verbinden“.
-3. Das Handy öffnet von selbst die Foto-Seite mit **seinem** Foto
-   (Speichern/Teilen, darunter alle Fotos der Feier, wenn die Galerie an ist).
-   Der Kiosk zeigt „✓ Handy verbunden“; erst dann erscheint klein ein zweiter
-   Code als Notlösung, falls sich auf dem Handy nichts geöffnet hat.
+3. Das Handy öffnet von selbst die Foto-Seite mit **seinem** Foto. Der Kiosk
+   blendet dabei auf „✓ Handy verbunden“ um; öffnet sich nichts, blendet ein
+   Tipp den Foto-QR-Code ein – es ist immer nur ein Code zu sehen.
+4. **Foto speichern** öffnet am iPhone das Teilen-Menü → „Bild sichern“ legt
+   es in die Fotos-App (im Anmeldefenster mancher iOS-Versionen geht nur
+   „lange drücken → Zu Fotos hinzufügen“).
+
+Wie lange das Foto stehen bleibt, stellt Admin → **Kiosk** →
+„Foto anzeigen für“ ein (Standard 30 s, mit sichtbarem Countdown).
+Im Protokoll (`journalctl -u snapstation`) steht für jedes Handy
+„Gäste-WLAN: Handy … meldet sich“ – damit lässt sich die Zeit bis zur
+Foto-Seite nachmessen.
 
 So funktioniert es: Im Gäste-WLAN zeigt jede Namensauflösung auf die Fotobox
 (10.42.0.1). Der Verbindungstest von iPhone/Android landet deshalb bei der
@@ -67,8 +96,9 @@ bekommt bei jedem neuen Foto den Hinweis „Neues Foto – ist es deins?“.
 
 Hinweise:
 - Das Handy behält seine mobilen Daten; das Gäste-WLAN meldet „kein Internet“.
-- Solange das Gäste-WLAN an ist, kann sich die Fotobox nicht selbst mit einem
-  WLAN verbinden (ein Adapter). Für Updates LAN-Kabel oder USB-Tethering nutzen.
+- Mit nur einer WLAN-Karte kann sich die Fotobox nicht gleichzeitig selbst
+  mit einem WLAN verbinden. Mit einem USB-WLAN-Stick geht beides (Admin →
+  Netzwerk), sonst LAN-Kabel oder USB-Tethering.
 - Technik: `snapstation-hotspot` (NetworkManager, Status mit
   `snapstation-hotspot status`), ausgelöst von `snapstation-hotspot.path`.
 
@@ -77,8 +107,9 @@ Hinweise:
 Statt des Gäste-WLANs kann die Fotobox Fotos **per AirDrop direkt aufs
 iPhone** schicken – ohne WLAN-Wechsel, ohne QR-Code. Einschalten: Admin →
 **Teilen** → **AirDrop** (Name der Fotobox wählbar, z. B. „Fotobox Lisa &
-Tom“). Gäste-WLAN und AirDrop schließen sich aus; die WLAN-Karte kann nur
-eines davon.
+Tom“). Eine WLAN-Karte kann nur eines: Gäste-WLAN oder AirDrop. Mit zwei
+Karten gibt es „Gäste-WLAN + AirDrop“; welche Karte AirDrop macht, steht
+unter Admin → Netzwerk.
 
 1. Der Gast stellt am iPhone ein: Einstellungen → Allgemein → AirDrop →
    **„Für alle (10 Minuten)“**.
@@ -93,14 +124,17 @@ AirDrop-Engine schickt das Foto. Grundlage sind die Open-Source-Projekte
 NekoDrop (Engine) und airdropd/filin (Funk), siehe `third_party/`.
 
 Grenzen (bitte vor dem Einsatz mit dem eigenen iPhone ausprobieren):
-- **Beta.** Ausgelegt für Intel-WLAN (iwlwifi, wie im X13); bisher nur in
-  virtuellen Maschinen geprüft, noch nicht mit echtem X13 und iPhone. Manche
-  Karten können den nötigen Funkbetrieb nicht oder nur auf 2,4 GHz.
+- **Beta.** Geprüft (laut airdropd) sind Intel-WLAN (iwlwifi, z. B. AX201)
+  und USB-Sticks mit AR9170 (carl9170); Realtek rtw88/rtw89 klappt nicht.
+  SnapStation selbst ist bisher nur in virtuellen Maschinen geprüft. Admin →
+  Netzwerk zeigt, welcher Chip steckt; Admin → Teilen → **Diagnose** zeigt,
+  was Funk, Bluetooth und Engine melden (als Bericht speicherbar).
 - Nur **iPhone, iPad und Mac**. Android-Handys nutzen weiter den QR-Code.
 - Das iPhone muss auf „Für alle“ stehen („Nur Kontakte“ sieht die Fotobox
   nicht).
-- Solange AirDrop an ist, gibt es **kein Gäste-WLAN und kein WLAN für die
-  Fotobox selbst** – Updates per LAN-Kabel oder USB-Tethering.
+- Die Karte, die AirDrop macht, kann nichts anderes. Mit nur einer Karte gibt
+  es **kein Gäste-WLAN und kein WLAN für die Fotobox selbst** – dann einen
+  USB-WLAN-Stick dazu oder LAN-Kabel/USB-Tethering.
 
 Sicherheit: Die Fotobox **sendet nur** und nimmt nie etwas an. Auf `awdl0`
 lauscht kein Dienst; eine Firewall (`nft list table inet snapstation_awdl`)
@@ -110,8 +144,9 @@ Admin erreichbar, und sie verschickt nur Fotos aus dem Fotoordner.
 
 Technik: `snapstation-airdrop.service` (Status:
 `snapstation-hotspot status`, Protokoll: `journalctl -u snapstation-airdrop`),
-eingeschaltet über `snapstation-hotspot`. WLAN-Karte fest vorgeben:
-`WIFI_IFACE=wlp0s20f3` in `/etc/default/snapstation-airdrop`.
+eingeschaltet über `snapstation-hotspot`. Die WLAN-Karte wählt Admin →
+Netzwerk; ohne Wahl gilt `WIFI_IFACE=…` aus `/etc/default/snapstation-airdrop`,
+sonst die erste freie Karte.
 
 ## Automatische Updates
 
@@ -161,7 +196,8 @@ wird Standarddrucker. Feineinstellungen: im Wartungsmenü bzw.
 | `/var/lib/snapstation/` | Fotos, Datenbank, Einstellungen (bleiben bei Updates erhalten) |
 | `/var/lib/snapstation/hotspot.json` | Gäste-WLAN / AirDrop (wird von der Admin-Oberfläche geschrieben) |
 | `/var/lib/snapstation/airdrop-status.json` | Zustand des AirDrop-Funks |
-| `/etc/default/snapstation-airdrop` | optional: `WIFI_IFACE`, `CELL_FREQS` für AirDrop |
+| `/var/lib/snapstation/airdrop-radio.log` | Protokoll des AirDrop-Funks (für die Diagnose) |
+| `/etc/default/snapstation-airdrop` | optional: `CELL_FREQS`, `WIFI_IFACE` für AirDrop (Admin → Netzwerk hat Vorrang) |
 
 ## Selbst bauen
 

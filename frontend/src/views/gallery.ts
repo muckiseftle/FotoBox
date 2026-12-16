@@ -1,4 +1,4 @@
-import { api, type Photo, type KioskSettings, setPublicHost } from '../api';
+import { api, type Photo, type KioskSettings, setPublicHost, linkHost, onBoothDevice, shareReachable } from '../api';
 import { h, clear, cls, page, icon, label, skeleton, fadeImg, emptyState } from '../ui';
 import { t } from '../i18n';
 
@@ -32,10 +32,12 @@ export async function renderGallery(app: HTMLElement): Promise<void> {
   let kcfg: KioskSettings | null = null;
   try {
     [photos, kcfg] = await Promise.all([api.photos(120, 0), api.getKiosk().catch(() => null)]);
-    await api
-      .getNetwork()
-      .then((n) => setPublicHost(n.selected))
-      .catch(() => {});
+    // Links for phones: the guest WiFi address while it is on, else the LAN.
+    const [net, hs] = await Promise.all([
+      api.getNetwork().catch(() => null),
+      api.getHotspot().catch(() => null),
+    ]);
+    setPublicHost((hs?.state === 'active' && hs.host) || linkHost(net));
   } catch {
     body.removeAttribute('aria-busy');
     body.replaceChildren(
@@ -155,24 +157,52 @@ function openLightbox(app: HTMLElement, photo: Photo, allowDelete: boolean, trig
     icon('close', 22),
   );
 
-  const actions: (Node | string)[] = [
-    h(
-      'a',
-      {
-        class: cls.ghost,
-        href: api.photoUrl(photo.token),
-        download: `${photo.ulid}.jpg`,
-        onclick: stop,
-      },
-      ...label(t('download'), 'download'),
-    ),
-    h('img', {
-      class: 'w-24 h-24 rounded-lg bg-white p-1',
-      src: api.qrUrl(photo.token),
-      alt: 'QR-Code zum Herunterladen',
-      onclick: stop,
-    }),
-  ];
+  // On the booth itself a download makes no sense – guests take the photo
+  // with them by scanning the code. On a phone it is the other way round.
+  const booth = onBoothDevice();
+  const actions: (Node | string)[] = [];
+  if (!booth) {
+    // Prepare the file now: iOS only opens the share sheet ("Save Image" →
+    // straight into Photos) when it is called right in the tap.
+    let file: File | null = null;
+    void fetch(api.photoUrl(photo.token))
+      .then((r) => r.blob())
+      .then((b) => {
+        file = new File([b], `${photo.ulid}.jpg`, { type: b.type || 'image/jpeg' });
+      })
+      .catch(() => {});
+    actions.push(
+      h(
+        'a',
+        {
+          class: cls.button,
+          href: api.photoUrl(photo.token),
+          download: `${photo.ulid}.jpg`,
+          onclick: (e: Event) => {
+            stop(e);
+            if (file && navigator.canShare?.({ files: [file] })) {
+              e.preventDefault();
+              navigator.share({ files: [file] }).catch(() => {});
+            }
+          },
+        },
+        ...label(t('savePhoto'), 'download'),
+      ),
+    );
+  } else if (shareReachable()) {
+    actions.push(
+      h(
+        'div',
+        { class: 'flex items-center gap-3 text-sm text-slate-300', onclick: stop },
+        h('img', {
+          class: 'w-24 h-24 rounded-lg bg-white p-1',
+          src: api.qrUrl(photo.token),
+          alt: t('photoCodeAlt'),
+        }),
+        h('span', { class: 'max-w-40 text-pretty' }, t('photoCodeHint')),
+      ),
+    );
+  }
   if (allowDelete) {
     actions.push(
       h(

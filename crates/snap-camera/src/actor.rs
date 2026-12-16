@@ -188,15 +188,24 @@ fn run(
 
             if viewers > 0 {
                 set_state(CameraState::Previewing);
-                match backend.preview_frame() {
+                let started = std::time::Instant::now();
+                let ok = match backend.preview_frame() {
                     Ok(jpeg) => {
                         let _ = preview_tx.send(Some(Arc::new(jpeg)));
+                        true
                     }
-                    Err(e) => set_state(CameraState::Error {
-                        message: e.to_string(),
-                    }),
+                    Err(e) => {
+                        set_state(CameraState::Error {
+                            message: e.to_string(),
+                        });
+                        false
+                    }
+                };
+                // Only wait for what is left of the frame interval: the time
+                // spent grabbing already counts. A webcam paces itself.
+                if !ok || !backend.paces_preview() {
+                    std::thread::sleep(PREVIEW_INTERVAL.saturating_sub(started.elapsed()));
                 }
-                std::thread::sleep(PREVIEW_INTERVAL);
             }
         } else {
             set_state(CameraState::Idle);

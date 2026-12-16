@@ -75,6 +75,20 @@ pub(crate) async fn clear_radio_status() {
     }
 }
 
+/// The card the AirDrop radio runs on (from its status file), if any.
+pub(crate) async fn radio_iface() -> Option<String> {
+    #[derive(Deserialize)]
+    struct Iface {
+        #[serde(default)]
+        iface: String,
+        #[serde(default)]
+        state: String,
+    }
+    let bytes = tokio::fs::read(radio_status_file()?).await.ok()?;
+    let s: Iface = serde_json::from_slice(&bytes).ok()?;
+    (s.state != "off" && !s.iface.is_empty()).then_some(s.iface)
+}
+
 /// Validate the sender name the iPhone shows.
 pub(crate) fn valid_name(name: &str) -> Result<String, ApiError> {
     let n = name.trim();
@@ -323,6 +337,111 @@ impl Engine {
     }
 }
 
+// ---- Diagnostics -----------------------------------------------------------------
+
+/// The engine's last log lines, for the diagnosis report.
+static LOG: Mutex<std::collections::VecDeque<String>> =
+    Mutex::new(std::collections::VecDeque::new());
+const LOG_LINES: usize = 120;
+
+fn remember(line: &str) {
+    let mut log = LOG.lock().unwrap_or_else(|e| e.into_inner());
+    if log.len() >= LOG_LINES {
+        log.pop_front();
+    }
+    let stamp = chrono::Local::now().format("%H:%M:%S");
+    log.push_back(format!("{stamp} {}", clip(line, 300)));
+}
+
+/// Name, soft and hard block of every radio switch (`/sys/class/rfkill`).
+fn rfkill() -> Vec<Value> {
+    let read = |p: std::path::PathBuf| {
+        std::fs::read_to_string(p)
+            .map(|s| s.trim().to_string())
+            .unwrap_or_default()
+    };
+    let Ok(dir) = std::fs::read_dir("/sys/class/rfkill") else {
+        return Vec::new();
+    };
+    dir.flatten()
+        .map(|e| {
+            let p = e.path();
+            json!({
+                "name": read(p.join("name")),
+                "type": read(p.join("type")),
+                "soft_blocked": read(p.join("soft")) == "1",
+                "hard_blocked": read(p.join("hard")) == "1",
+            })
+        })
+        .collect()
+}
+
+/// `GET /api/airdrop/diagnose` (admin): everything needed to see why
+/// AirDrop does not work on this box, as one report.
+pub async fn diagnose(_admin: AdminAuth, State(st): State<AppState>) -> Result<Response, ApiError> {
+    let stored = load(&st).await?;
+    let radio: Value = match radio_status_file() {
+        Some(f) => match tokio::fs::read(&f).await {
+            Ok(b) => serde_json::from_slice(&b).unwrap_or(Value::Null),
+            Err(_) => json!({ "missing": f.display().to_string() }),
+        },
+        None => Value::Null,
+    };
+    let engine_state = {
+        let e = engine();
+        json!({
+            "running": e.running,
+            "link": e.link,
+            "looking": e.looking,
+            "beacon": e.beacon,
+            "beacon_why": e.beacon_why,
+            "error": e.error,
+            "peers": e.peers.len(),
+        })
+    };
+    let (cards, _) = crate::wifi::scan_hardware().await.unwrap_or_default();
+    let bluetooth: Vec<String> = std::fs::read_dir("/sys/class/bluetooth")
+        .map(|d| {
+            d.flatten()
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .collect()
+        })
+        .unwrap_or_default();
+    let radio_log: Vec<String> = match radio_status_file() {
+        Some(f) => tokio::fs::read_to_string(f.with_file_name("airdrop-radio.log"))
+            .await
+            .map(|t| {
+                let lines: Vec<&str> = t.lines().collect();
+                let from = lines.len().saturating_sub(LOG_LINES);
+                lines[from..].iter().map(|l| clip(l, 300)).collect()
+            })
+            .unwrap_or_default(),
+        None => Vec::new(),
+    };
+    let log: Vec<String> = LOG
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .cloned()
+        .collect();
+    let body = json!({
+        "version": env!("CARGO_PKG_VERSION"),
+        "time": chrono::Local::now().to_rfc3339(),
+        "available": available(),
+        "engine_path": engine_path().map(|p| p.display().to_string()),
+        "enabled": stored.enabled,
+        "name": stored.name,
+        "radio": radio,
+        "engine": engine_state,
+        "wifi_cards": cards,
+        "bluetooth_controllers": bluetooth,
+        "rfkill": rfkill(),
+        "radio_log": radio_log,
+        "engine_log": log,
+    });
+    Ok(([(header::CACHE_CONTROL, "no-store")], Json(body)).into_response())
+}
+
 // ---- Supervisor ----------------------------------------------------------------
 
 struct Child {
@@ -348,11 +467,19 @@ fn spawn(path: &Path, data_dir: &Path, name: &str) -> std::io::Result<Child> {
         .arg(&keys)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::inherit())
+        .stderr(Stdio::piped())
         .kill_on_drop(true)
         .spawn()?;
     let mut stdin = process.stdin.take().expect("piped stdin");
     let stdout = process.stdout.take().expect("piped stdout");
+    let stderr = process.stderr.take().expect("piped stderr");
+    tokio::spawn(async move {
+        let mut lines = BufReader::new(stderr).lines();
+        while let Ok(Some(line)) = lines.next_line().await {
+            tracing::info!("airdrop-engine: {line}");
+            remember(&line);
+        }
+    });
     let (tx, mut rx) = mpsc::unbounded_channel::<String>();
     let generation = engine().started(tx);
 

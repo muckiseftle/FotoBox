@@ -143,10 +143,11 @@ pub async fn compose(
             .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))??;
     tokio::fs::write(st.config.photos_dir.join(&thumb_rel), &thumb).await?;
 
+    let event = crate::events::active(&st).await?;
     let photo = Photo::insert(
         &st.db,
         NewPhoto {
-            session_id: None,
+            session_id: Some(event.id),
             original_path: orig_rel,
             thumb_path: Some(thumb_rel),
             width: None,

@@ -40,7 +40,7 @@ pub async fn get_kiosk(State(st): State<AppState>) -> Result<Json<KioskSettings>
         show_gallery: settings::get_or(&st.db, keys::KIOSK_SHOW_GALLERY, "true").await? == "true",
         show_print: settings::get_or(&st.db, keys::KIOSK_SHOW_PRINT, "true").await? == "true",
         show_qr: settings::get_or(&st.db, keys::KIOSK_SHOW_QR, "true").await? == "true",
-        result_seconds: settings::get_or(&st.db, keys::KIOSK_RESULT_SECONDS, "0")
+        result_seconds: settings::get_or(&st.db, keys::KIOSK_RESULT_SECONDS, "30")
             .await?
             .parse()
             .unwrap_or(0),

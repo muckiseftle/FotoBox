@@ -1,4 +1,16 @@
-import { api, type Photo, type HotspotInfo, type AirdropStatus, type AirdropSend, COLLAGE_SHOTS, setPublicHost } from '../api';
+import {
+  api,
+  type Photo,
+  type HotspotInfo,
+  type AirdropStatus,
+  type AirdropSend,
+  COLLAGE_SHOTS,
+  setPublicHost,
+  linkHost,
+  shareReachable,
+  onBoothDevice,
+} from '../api';
+import { eventGate } from './event-gate';
 import { h, clear, cls, sleep, icon, label, spinner, statusLine } from '../ui';
 import { theme } from '../theme';
 import { t, getLang, setLang } from '../i18n';
@@ -152,6 +164,16 @@ export function renderKiosk(app: HTMLElement): void {
   );
   app.append(stage);
 
+  // On the booth itself, back in the kiosk means the admin session ends –
+  // guests tapping the gear get the login, not the settings. After a restart
+  // the admin first confirms (or switches) the event.
+  void (async () => {
+    if (onBoothDevice()) await api.logout().catch(() => {});
+    await eventGate(stage, () => {
+      if (document.body.contains(stage)) renderKiosk(app);
+    });
+  })();
+
   let busy = false;
   let resultTimer: number | undefined;
 
@@ -160,7 +182,7 @@ export function renderKiosk(app: HTMLElement): void {
     show_gallery: true,
     show_print: true,
     show_qr: true,
-    result_seconds: 0,
+    result_seconds: 30,
     qr_logo: false,
     allow_delete_gallery: false,
     allow_delete_after_capture: false,
@@ -201,7 +223,7 @@ export function renderKiosk(app: HTMLElement): void {
   api
     .getNetwork()
     .then((n) => {
-      lanHost = n.selected;
+      lanHost = linkHost(n);
       setPublicHost(hotspot?.host || lanHost);
     })
     .catch(() => {})
@@ -417,177 +439,165 @@ export function renderKiosk(app: HTMLElement): void {
               : '',
           ),
           printStatus,
-          kcfg.show_qr && wifiReady()
-            ? wifiQr(photo)
-            : kcfg.show_qr
-            ? h(
-                'div',
-                {
-                  class:
-                    'flex items-center gap-4 rounded-2xl bg-white/5 px-4 py-3 text-slate-200 text-sm ' +
-                    'animate-enter [animation-delay:200ms]',
-                },
-                h('img', {
-                  class: 'w-24 h-24 rounded-lg bg-white p-1',
-                  src: api.qrUrl(photo.token),
-                  alt: 'QR-Code',
-                }),
-                h('span', { class: 'max-w-48 text-pretty' }, t('scanHint')),
-              )
-            : '',
+          kcfg.show_qr ? sharePanel(photo) : '',
+          countdownLine,
         ),
       ),
     );
 
     // Auto-return to the live view after the configured delay (0 = manual).
-    if (kcfg.result_seconds > 0) {
-      clearTimeout(resultTimer);
-      resultTimer = window.setTimeout(() => backToLive(), kcfg.result_seconds * 1000);
-    }
+    // Any touch on the result screen starts the count again.
+    armResultTimer();
+    overlay.firstElementChild?.addEventListener('pointerdown', () => {
+      if (resultDeadline) armResultTimer();
+    });
+  };
+
+  // ---- Back to the live view after a photo (admin: Kiosk → Anzeigedauer) ----
+  let resultDeadline = 0;
+  let resultTick: number | undefined;
+  const countdownLine = h('p', {
+    class: 'min-h-5 text-sm text-slate-400 tabular-nums animate-enter [animation-delay:300ms]',
+    'aria-hidden': 'true',
+  });
+  const stopResultTimer = () => {
+    clearTimeout(resultTimer);
+    clearInterval(resultTick);
+    resultDeadline = 0;
+    countdownLine.textContent = '';
+  };
+  const armResultTimer = () => {
+    stopResultTimer();
+    if (kcfg.result_seconds <= 0) return;
+    resultDeadline = Date.now() + kcfg.result_seconds * 1000;
+    const tick = () => {
+      const left = Math.max(0, Math.ceil((resultDeadline - Date.now()) / 1000));
+      countdownLine.textContent = t('backIn').replace('{n}', String(left));
+    };
+    tick();
+    resultTick = window.setInterval(tick, 1000);
+    resultTimer = window.setTimeout(() => backToLive(), kcfg.result_seconds * 1000);
   };
 
   // Guest WiFi (see wifiQr below).
   const wifiReady = () =>
     !!hotspot && hotspot.enabled && (hotspot.state === 'active' || hotspot.state === 'manual');
 
-  const qrStep = (n: number, title: string, hint: string, img: HTMLElement, sub?: string) =>
-    h(
-      'div',
-      { class: 'flex items-center gap-4 rounded-2xl bg-white/5 px-4 py-3 text-left text-slate-200 text-sm' },
-      img,
+  // ---- Photo to the phone: always exactly ONE code on screen ----
+  //
+  // With the booth's guest WiFi the WiFi code comes first; once a phone has
+  // joined (or the guest says it already has), the same spot cross-fades to
+  // the photo code. Without the guest WiFi it is the photo code alone.
+  const qrImg = (src: string, alt: string) =>
+    h('img', { class: 'size-40 shrink-0 rounded-xl bg-white p-1.5', src, alt });
+
+  const sharePanel = (photo: Photo): HTMLElement => {
+    const wifi = wifiReady();
+    const box = h('div', {
+      class:
+        'flex flex-wrap items-center justify-center gap-5 rounded-2xl bg-white/5 p-4 text-left text-slate-200 ' +
+        'animate-enter [animation-delay:200ms]',
+      'aria-live': 'polite',
+    });
+    const show = (...children: (Node | string)[]) => {
+      box.replaceChildren(...children);
+      for (const el of Array.from(box.children)) el.classList.add('animate-fade-in');
+    };
+    const textCol = (...children: (Node | string)[]) =>
+      h('div', { class: 'flex flex-col gap-2 max-w-72' }, ...children);
+    const title = (iconName: 'wifi' | 'phone', text: string) =>
+      h('p', { class: 'flex items-center gap-2 text-lg font-semibold text-white' }, icon(iconName, 20), text);
+    const linkBtn = (text: string, onclick: () => void) =>
       h(
-        'div',
-        { class: 'max-w-52 space-y-1' },
-        h(
-          'p',
-          { class: 'flex items-center gap-2 font-semibold text-white text-base' },
-          h(
-            'span',
-            { class: 'grid place-items-center size-6 rounded-full bg-brand text-on-brand text-xs tabular-nums' },
-            String(n),
-          ),
-          title,
-        ),
-        sub ? h('p', { class: 'font-medium text-slate-100 break-all' }, sub) : '',
-        h('p', { class: 'text-slate-300 text-pretty' }, hint),
-      ),
-    );
-
-  // Manual mode (no SnapStation OS): two codes, the booth cannot see phones.
-  const twoStepQr = (photo: Photo) =>
-    h(
-      'div',
-      { class: 'flex flex-wrap justify-center gap-3 animate-enter [animation-delay:200ms]' },
-      qrStep(
-        1,
-        t('wifiStep'),
-        t('wifiHintManual'),
-        h('img', {
-          class: 'w-32 h-32 rounded-lg bg-white p-1',
-          src: api.hotspotQrUrl(hotspot?.ssid),
-          alt: `WLAN-QR-Code für ${hotspot?.ssid ?? ''}`,
-        }),
-        hotspot?.ssid,
-      ),
-      qrStep(
-        2,
-        t('photoStep'),
-        t('photoHint'),
-        h('img', {
-          class: 'w-24 h-24 rounded-lg bg-white p-1',
-          src: api.qrUrl(photo.token),
-          alt: 'QR-Code zum Foto',
-        }),
-      ),
-    );
-
-  // SnapStation OS: ONE code. Joining the booth's WiFi opens the photo on the
-  // phone by itself; the booth notices the phone and confirms on screen. The
-  // photo QR only appears as a fallback once a phone is connected (or on
-  // request for phones that already are).
-  const wifiQr = (photo: Photo) => {
-    if (hotspot?.state !== 'active') return twoStepQr(photo);
-
-    const badges: HTMLElement[] = [];
-    const step = (n: number, text: string) => {
-      const badge = h(
-        'span',
+        'button',
         {
+          type: 'button',
           class:
-            'grid place-items-center size-6 shrink-0 rounded-full bg-brand text-on-brand text-xs font-semibold ' +
-            'tabular-nums transition-[background-color,color] duration-200',
+            'self-start min-h-11 text-sm text-slate-300 underline underline-offset-4 decoration-slate-500 ' +
+            'hover:text-white',
+          onclick,
         },
-        String(n),
+        text,
       );
-      badges.push(badge);
-      return h('li', { class: 'flex items-center gap-2.5' }, badge, h('span', {}, text));
-    };
+
+    if (!wifi && !shareReachable()) {
+      // No network the phone could use: say so instead of a dead code.
+      show(
+        icon('alert', 22, 'text-amber-300'),
+        textCol(h('p', { class: 'font-semibold text-white' }, t('shareOffline')), h('p', { class: 'text-sm text-slate-400' }, t('shareOfflineHint'))),
+      );
+      return box;
+    }
+
+    const photoStep = (paired: boolean, back: boolean) =>
+      show(
+        qrImg(api.qrUrl(photo.token), t('photoCodeAlt')),
+        textCol(
+          title('phone', paired ? t('paired') : t('photoCodeTitle')),
+          h('p', { class: 'text-sm text-slate-300 text-pretty' }, paired ? t('notOpened') : t('photoCodeHint')),
+          back ? linkBtn(t('showWifiCode'), () => wifiStep()) : '',
+        ),
+      );
+
+    if (!wifi) {
+      photoStep(false, false);
+      return box;
+    }
+
+    const managed = hotspot?.state === 'active';
     const status = statusLine('p');
-    status.show(t('waitingPhone'));
-    const fallback = h(
-      'div',
-      { class: 'hidden flex items-center gap-3 pt-1' },
-      h('img', { class: 'w-20 h-20 rounded-lg bg-white p-1', src: api.qrUrl(photo.token), alt: 'QR-Code zum Foto' }),
-      h('p', { class: 'text-slate-300 text-pretty max-w-44' }, t('notOpened')),
-    );
-    const revealFallback = () => {
-      if (!fallback.classList.contains('hidden')) return;
-      fallback.classList.remove('hidden');
-      fallback.classList.add('animate-enter');
-      alreadyBtn.remove();
+    const wifiStep = () => {
+      const steps = h(
+        'ol',
+        { class: 'space-y-1.5 text-sm' },
+        ...[t('wifi1'), t('wifi2'), managed ? t('wifi3') : t('wifi3Manual')].map((text, i) =>
+          h(
+            'li',
+            { class: 'flex items-center gap-2.5' },
+            h(
+              'span',
+              {
+                class:
+                  'grid place-items-center size-6 shrink-0 rounded-full bg-brand text-on-brand text-xs font-semibold tabular-nums',
+              },
+              String(i + 1),
+            ),
+            h('span', {}, text),
+          ),
+        ),
+      );
+      if (managed) status.show(t('waitingPhone'));
+      show(
+        qrImg(api.hotspotQrUrl(hotspot?.ssid), `WLAN-QR-Code für ${hotspot?.ssid ?? ''}`),
+        textCol(
+          title('wifi', t('wifiTitle')),
+          steps,
+          managed ? status : '',
+          linkBtn(managed ? t('alreadyIn') : t('nextPhotoCode'), () => photoStep(false, true)),
+        ),
+      );
     };
-    const alreadyBtn = h(
-      'button',
-      {
-        type: 'button',
-        class: 'self-start text-sm text-slate-300 underline underline-offset-4 decoration-slate-500 min-h-11 hover:text-white',
-        onclick: revealFallback,
-      },
-      t('alreadyIn'),
-    );
+    wifiStep();
 
-    const panel = h(
-      'div',
-      {
-        class:
-          'flex flex-wrap items-center justify-center gap-5 rounded-2xl bg-white/5 p-4 text-left text-slate-200 ' +
-          'animate-enter [animation-delay:200ms]',
-      },
-      h('img', {
-        class: 'w-40 h-40 rounded-xl bg-white p-1.5',
-        src: api.hotspotQrUrl(hotspot.ssid),
-        alt: `WLAN-QR-Code für ${hotspot.ssid}`,
-      }),
-      h(
-        'div',
-        { class: 'flex flex-col gap-2 max-w-72' },
-        h('p', { class: 'flex items-center gap-2 text-lg font-semibold text-white' }, icon('wifi', 20), t('wifiTitle')),
-        h('ol', { class: 'space-y-1.5 text-sm' }, step(1, t('wifi1')), step(2, t('wifi2')), step(3, t('wifi3'))),
-        status,
-        fallback,
-        alreadyBtn,
-      ),
-    );
-
-    // Watch for phones picking up this photo.
-    let seen = 0;
-    const watch = async () => {
-      if (!panel.isConnected) return;
-      try {
-        const { devices } = await api.hotspotPairing(photo.token);
-        if (devices > seen) {
-          seen = devices;
-          status.show(devices > 1 ? t('pairedMany').replace('{n}', String(devices)) : t('paired'), 'success');
-          for (const b of badges) b.replaceChildren(icon('check', 14));
-          revealFallback();
+    // The booth sees phones join its own WiFi: switch to "connected" by itself.
+    if (managed) {
+      let seen = 0;
+      const watch = async () => {
+        if (!box.isConnected) return;
+        try {
+          const { devices } = await api.hotspotPairing(photo.token);
+          if (devices > seen) {
+            seen = devices;
+            photoStep(true, true);
+          }
+        } catch {
+          /* keep polling */
         }
-      } catch {
-        /* keep polling */
-      }
-      window.setTimeout(watch, 1500);
-    };
-    window.setTimeout(watch, 1500);
-    return panel;
+        window.setTimeout(watch, 1000);
+      };
+      window.setTimeout(watch, 1000);
+    }
+    return box;
   };
 
   // ---- AirDrop (SnapStation-OS, only the kiosk on the box) ----
@@ -615,7 +625,7 @@ export function renderKiosk(app: HTMLElement): void {
 
   /** Sheet over the result: devices nearby, tap one to send the photo. */
   const openAirdrop = (photo: Photo, opener: HTMLButtonElement) => {
-    clearTimeout(resultTimer); // nobody gets thrown out mid-send
+    stopResultTimer(); // nobody gets thrown out mid-send
     const titleId = 'airdrop-title';
     const list = h('ul', { class: 'grid gap-2', 'aria-label': t('airdropDevices') });
     const searching = h(
@@ -645,9 +655,7 @@ export function renderKiosk(app: HTMLElement): void {
       document.removeEventListener('keydown', onEsc, true);
       void api.airdropLook(false).catch(() => {});
       if (opener.isConnected) opener.focus();
-      if (kcfg.result_seconds > 0 && overlay.childElementCount > 0) {
-        resultTimer = window.setTimeout(() => backToLive(), kcfg.result_seconds * 1000);
-      }
+      if (overlay.childElementCount > 0) armResultTimer();
     };
     const onEsc = (ev: KeyboardEvent) => {
       if (ev.key !== 'Escape') return;
@@ -792,7 +800,7 @@ export function renderKiosk(app: HTMLElement): void {
   };
 
   const backToLive = () => {
-    clearTimeout(resultTimer);
+    stopResultTimer();
     overlay.replaceChildren();
     busy = false;
     bottomBar.classList.remove('hidden'); // restore shutter/gallery controls
@@ -981,7 +989,7 @@ export function renderKiosk(app: HTMLElement): void {
     () => {
       window.removeEventListener('keydown', onKey);
       clearTimeout(idleTimer);
-      clearTimeout(resultTimer);
+      stopResultTimer();
       clearInterval(slideTimer);
     },
     { once: true },

@@ -19,13 +19,6 @@ export async function renderSettings(app: HTMLElement): Promise<void> {
     app.append(adminPage('comfort', h('p', { class: 'text-red-400' }, String(e))));
     return;
   }
-  let targets: string[] = [];
-  try {
-    targets = (await api.backupTargets()).targets;
-  } catch {
-    /* ignore */
-  }
-
   // ---- Slideshow ----
   const ssEnabled = h('input', { type: 'checkbox', class: 'w-5 h-5 accent-brand' }) as HTMLInputElement;
   ssEnabled.checked = c.slideshow_enabled;
@@ -55,45 +48,10 @@ export async function renderSettings(app: HTMLElement): Promise<void> {
     'Speichern',
   );
 
-  // ---- Backup / export ----
-  const pathInput = h('input', {
-    type: 'text',
-    value: targets[0] ?? '',
-    placeholder: 'Zielverzeichnis (z. B. USB-Laufwerk)',
-    class: cls.input,
-  }) as HTMLInputElement;
-  const targetSel = h(
-    'select',
-    { class: cls.input },
-    h('option', { value: '' }, targets.length ? 'Laufwerk wählen …' : 'Keine Laufwerke erkannt'),
-    ...targets.map((p) => h('option', { value: p }, p)),
-  ) as HTMLSelectElement;
-  targetSel.addEventListener('change', () => {
-    if (targetSel.value) pathInput.value = targetSel.value;
-  });
-
-  const backupMsg = statusLine('span');
-  const backupBtn = h(
-    'button',
-    {
-      class: cls.button,
-      onclick: async () => {
-        backupMsg.show('Exportiere …', 'info');
-        try {
-          const r = await api.backup(pathInput.value);
-          backupMsg.show(`${r.copied} von ${r.total} Fotos exportiert nach ${r.path}`, 'success');
-        } catch (e) {
-          backupMsg.show(e instanceof Error ? e.message : 'Fehler', 'error');
-        }
-      },
-    },
-    'Jetzt sichern',
-  );
-
   app.append(
     adminPage(
       'comfort',
-      h('h1', { class: 'text-xl font-bold mb-4' }, 'Diashow & Sicherung'),
+      h('h1', { class: 'text-xl font-bold mb-4' }, 'Diashow'),
       h(
         'div',
         { class: cls.card + ' mb-6 space-y-3' },
@@ -104,13 +62,11 @@ export async function renderSettings(app: HTMLElement): Promise<void> {
         h('div', { class: 'flex items-center gap-3' }, saveComfort, comfortMsg),
       ),
       h(
-        'div',
-        { class: cls.card + ' space-y-3' },
-        h('h2', { class: 'font-semibold' }, 'Sicherung / Export'),
-        h('p', { class: 'text-sm text-slate-400' }, 'Kopiert alle Fotos in „snapstation-export" im Zielverzeichnis.'),
-        field('Erkannte Laufwerke', targetSel),
-        field('Zielverzeichnis', pathInput),
-        h('div', { class: 'flex items-center gap-3' }, backupBtn, backupMsg),
+        'p',
+        { class: cls.muted + ' mt-4' },
+        'Fotos sichern: unter ',
+        h('a', { href: '#/events', class: 'underline hover:text-slate-200' }, 'Events & Export'),
+        ' als ZIP auf einen USB-Stick.',
       ),
       h('a', { href: '#/admin', class: 'inline-block mt-6 ' + cls.ghost }, 'Zurück zum Admin'),
     ),
