@@ -88,7 +88,11 @@ jobs:
       # System libraries for the real camera/printing backends (Linux only).
       - name: Linux system deps
         if: matrix.os == 'ubuntu-latest'
-        run: sudo apt-get update && sudo apt-get install -y libgphoto2-dev libcups2-dev libv4l-dev clang
+        # Fremde Paketquellen des Runners (z. B. Microsoft) fallen manchmal aus;
+        # das darf die Installation aus den Ubuntu-Quellen nicht verhindern.
+        run: |
+          sudo apt-get update || echo "::warning::apt-get update teilweise fehlgeschlagen"
+          sudo apt-get install -y libgphoto2-dev libcups2-dev libv4l-dev clang
 
       - name: Build release binary
         run: cargo build --release --bin snapstation
