@@ -12,6 +12,11 @@ on:
     tags: ["v*"]
     branches: ["main"]
   workflow_dispatch:
+    inputs:
+      rebuild:
+        description: "Release dieser Version neu bauen (z. B. fehlende Dateien nach einem Runner-Ausfall ergänzen)"
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -30,7 +35,7 @@ jobs:
       - id: check
         run: |
           TAG="v$(sed -n 's/^version *= *"\(.*\)"/\1/p' Cargo.toml | head -1)"
-          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+          if [[ "$GITHUB_REF" == refs/tags/* || "${{ inputs.rebuild }}" == "true" ]]; then
             echo "proceed=true" >> "$GITHUB_OUTPUT"
           elif git ls-remote --tags origin "refs/tags/$TAG" | grep -q .; then
             echo "Tag $TAG existiert bereits – kein neues Release."
@@ -260,8 +265,10 @@ jobs:
 
   # Bootable SnapStation OS (Debian 13 + kiosk) as ISO, built with live-build
   # from the .deb above. Runs after the release exists and adds the image.
+  # Needs only the Linux .deb: a missing macOS runner must not cost the ISO.
   os-image:
     needs: package
+    if: always() && (needs.package.result == 'success' || needs.package.result == 'failure')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
