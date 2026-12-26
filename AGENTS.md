@@ -24,6 +24,10 @@ Das Frontend wird nach `crates/snap-web/assets` gebaut und per `rust-embed` eing
 - `third_party/` ist **GPL-Fremdcode** (NekoDrop-Engine GPL-2.0, filin GPL-3.0) mit eigenen
   Workspaces. Nie als Abhängigkeit in SnapStation-Crates einbinden; Änderungen in der
   jeweiligen `UPSTREAM.md` und bei der Engine in `patches/snapstation.patch` festhalten.
+- Bilder fürs Design: `intake.rs` (`apply()` bringt jedes Bild an sein Ziel; `/u/<token>` nimmt eins vom Handy an, nur solange das Fenster
+  offen ist), `media.rs` (USB-Laufwerke: hängt sie beim Hinsehen nur lesend ein, wieder aus, wenn niemand mehr schaut),
+  `airdrop.rs` (`receive`: Empfang nur, solange das Fenster offen ist). Oberfläche: `image-sheet.ts` (an der Box nie
+  `<input type=file>`, dort gibt es keine Dateien), QR-Wege in `phone-code.ts` (auch für den Export).
 - Events: Fotos hängen über `photos.session_id` an einem Event (`sessions`-Tabelle);
   `events::active()` liefert das aktive Event – neue Aufnahmen und alle Gästelisten nur darüber.
   ZIP-Export: `zipstore.rs` (stored, streamend, ZIP64), USB: `drives.rs` (lsblk + udisksctl).

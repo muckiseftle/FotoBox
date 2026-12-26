@@ -1,18 +1,8 @@
-import {
-  api,
-  linkHost,
-  onBoothDevice,
-  originAt,
-  type Drive,
-  type EventSummary,
-  type ExportJob,
-  type ExportLink,
-  type HotspotSettings,
-  type NetworkInfo,
-} from '../api';
+import { api, onBoothDevice, type Drive, type EventSummary, type ExportJob, type ExportLink } from '../api';
 import { choice, confirmButton, field, section } from '../form';
 import { every, onLeave } from '../lifecycle';
-import { h, clear, cls, adminPage, busy, emptyState, icon, label, spinner, statusLine, toast } from '../ui';
+import { phoneCode } from '../phone-code';
+import { h, clear, cls, adminPage, busy, emptyState, icon, label, statusLine, toast } from '../ui';
 import { eventSwatch, photoCount } from './events';
 
 function size(bytes: number): string {
@@ -91,29 +81,17 @@ export async function renderExport(app: HTMLElement, ulid: string): Promise<void
 // Network: a QR code that opens the whole library of the event
 // ---------------------------------------------------------------------------
 
-type Way = 'wifi' | 'lan';
-
 function networkCard(ulid: string, link: ExportLink): HTMLElement {
   const stage = h('div', {});
   let hours = 24;
-  let way: Way | null = null;
-  let step: 1 | 2 = 1;
-  let hs: HotspotSettings | null = null;
-  let net: NetworkInfo | null = null;
-  let cards = 0;
-  /** Phones that were in the guest WiFi before the code was shown. */
-  let known: number | null = null;
 
-  const load = async () => {
-    [hs, net, cards] = await Promise.all([
-      api.getHotspotSettings().catch(() => null),
-      api.getNetwork().catch(() => null),
-      api.wifi().then((w) => w.cards.length).catch(() => 0),
-    ]);
-  };
-  const wifiUp = () => hs?.state === 'active' || hs?.state === 'manual';
-  /** Where the venue's network reaches the box. */
-  const lan = () => linkHost(net) || (onBoothDevice() ? '' : location.hostname);
+  const code = phoneCode({
+    path: () => link.path,
+    alt: 'QR-Code zu allen Fotos des Events',
+    title: 'Scannen und alle Fotos holen',
+    text: 'Der Code öffnet alle Fotos des Events: ansehen, einzelne auswählen oder alles als ZIP laden.',
+    next: 'Danach kommt hier von selbst der Code zu den Fotos.',
+  });
 
   const closed = () => {
     const open = h('button', { type: 'button', class: cls.button }, ...label('QR-Code erzeugen', 'share')) as HTMLButtonElement;
@@ -121,8 +99,7 @@ function networkCard(ulid: string, link: ExportLink): HTMLElement {
       void busy(open, async () => {
         try {
           link = await api.openExportLink(ulid, hours);
-          await load();
-          way = null;
+          await code.start();
           draw();
         } catch (e) {
           toast(e instanceof Error ? e.message : 'Das hat nicht geklappt.', 'error');
@@ -151,92 +128,12 @@ function networkCard(ulid: string, link: ExportLink): HTMLElement {
     );
   };
 
-  const qr = (src: string, alt: string) =>
-    h('img', { class: 'w-56 max-w-full rounded-2xl bg-white shrink-0', src, alt, width: 224, height: 224 });
-  const panel = (img: HTMLElement | '', ...text: (Node | string)[]) =>
-    h('div', { class: 'flex flex-wrap items-center gap-6 animate-fade-in' }, img, h('div', { class: 'min-w-0 flex-1 basis-60 space-y-3' }, ...text));
-  const stepTitle = (text: string) => h('h3', { class: 'font-display text-xl font-semibold text-balance' }, text);
-
-  const linkCode = (host: string, back: boolean) => {
-    const url = originAt(host) + link.path!;
-    return panel(
-      qr(api.qrFor(url), 'QR-Code zu allen Fotos des Events'),
-      back ? h('p', { class: 'text-sm text-slate-400' }, 'Schritt 2 von 2') : '',
-      stepTitle('Scannen und alle Fotos holen'),
-      h('p', { class: 'text-slate-300 text-pretty' }, 'Der Code öffnet alle Fotos des Events: ansehen, einzelne auswählen oder alles als ZIP laden.'),
-      h('p', { class: 'font-mono text-sm break-all text-slate-300 select-all' }, url),
-      back
-        ? h('button', { type: 'button', class: cls.ghost, onclick: () => ((step = 1), draw()) }, ...label('Zurück zum WLAN-Code', 'back'))
-        : '',
-    );
-  };
-
-  const wifiPanel = (): HTMLElement => {
-    if (!wifiUp()) {
-      if (hs?.state === 'pending')
-        return panel('', h('p', { class: 'flex items-center gap-3' }, spinner(20), 'Das Gäste-WLAN startet …'));
-      const on = h('button', { type: 'button', class: cls.button }, ...label('Gäste-WLAN einschalten', 'wifi')) as HTMLButtonElement;
-      on.addEventListener('click', () =>
-        void busy(on, async () => {
-          try {
-            await api.setHotspot({
-              enabled: true,
-              ssid: hs?.ssid || 'Fotobox',
-              password: hs?.password ?? '',
-              // One card can only do one of the two.
-              airdrop: cards < 2 ? false : undefined,
-            });
-            await load();
-            draw();
-          } catch (e) {
-            toast(e instanceof Error ? e.message : 'Das hat nicht geklappt.', 'error');
-          }
-        }),
-      );
-      return panel(
-        '',
-        hs?.state === 'error' ? h('p', { class: 'text-red-400' }, hs.message) : '',
-        h(
-          'p',
-          { class: 'text-slate-300 text-pretty' },
-          hs?.managed
-            ? 'Das Gäste-WLAN ist aus.' + (cards < 2 ? ' Solange es läuft, sind Internet per WLAN und AirDrop unterbrochen.' : '')
-            : 'Auf diesem Computer kann SnapStation kein eigenes WLAN öffnen. Nimm „WLAN vor Ort“.',
-        ),
-        hs?.managed ? on : '',
-      );
-    }
-    if (step === 2) return linkCode(hs!.host || lan(), true);
-    return panel(
-      qr(api.hotspotQrUrl(hs!.ssid), `WLAN-QR-Code für ${hs!.ssid}`),
-      h('p', { class: 'text-sm text-slate-400' }, 'Schritt 1 von 2'),
-      stepTitle(`Mit „${hs!.ssid}“ verbinden`),
-      h('p', { class: 'text-slate-300 text-pretty' }, 'Mit der Handy-Kamera scannen und beitreten. Danach kommt hier von selbst der Code zu den Fotos.'),
-      hs!.password ? h('p', { class: 'text-sm text-slate-300' }, 'Passwort: ', h('span', { class: 'font-mono select-all' }, hs!.password)) : '',
-      h('button', { type: 'button', class: cls.ghost, onclick: () => ((step = 2), draw()) }, 'Schon verbunden? Weiter'),
-    );
-  };
-
-  const lanPanel = (): HTMLElement =>
-    lan()
-      ? h(
-          'div',
-          { class: 'space-y-4' },
-          linkCode(lan(), false),
-          h('p', { class: cls.muted + ' text-pretty' }, 'Das Handy oder der Laptop muss im selben Netz sein wie die Fotobox.'),
-        )
-      : panel(
-          '',
-          h('p', { class: 'text-slate-300 text-pretty' }, 'Die Fotobox ist gerade in keinem Netz.'),
-          h('a', { href: '#/network', class: cls.button }, ...label('Mit einem WLAN verbinden', 'wifi')),
-        );
-
   const draw = () => {
     if (!link.open || !link.path) {
+      code.stop();
       stage.replaceChildren(closed());
       return;
     }
-    way ??= hs?.state === 'active' || !lan() ? 'wifi' : 'lan';
     const until = link.until
       ? `Gilt bis ${new Date(link.until * 1000).toLocaleString('de-DE', { weekday: 'long', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' })} Uhr.`
       : 'Gilt, bis du ihn schließt.';
@@ -244,23 +141,7 @@ function networkCard(ulid: string, link: ExportLink): HTMLElement {
       h(
         'div',
         { class: 'space-y-6' },
-        choice<Way>(
-          '',
-          '',
-          way,
-          [
-            { value: 'wifi', label: 'Gäste-WLAN', icon: 'wifi', hint: 'Direkt von der Fotobox, ohne Internet' },
-            { value: 'lan', label: 'WLAN vor Ort', icon: 'globe', hint: 'Handy und Fotobox im selben Netz' },
-          ],
-          (v) => {
-            way = v;
-            step = 1;
-            known = null;
-            draw();
-          },
-          'sm:grid-cols-2',
-        ),
-        way === 'wifi' ? wifiPanel() : lanPanel(),
+        code.el,
         h(
           'div',
           { class: 'flex flex-wrap items-center justify-between gap-3 border-t border-slate-700/70 pt-4' },
@@ -274,29 +155,8 @@ function networkCard(ulid: string, link: ExportLink): HTMLElement {
     );
   };
 
-  // Follow the guest WiFi: starting up, and phones that join while the first
-  // code is on screen.
-  every(2000, () => {
-    if (!link.open || way !== 'wifi') return;
-    void (async () => {
-      if (!wifiUp()) {
-        const before = hs?.state;
-        hs = await api.getHotspotSettings().catch(() => hs);
-        if (hs?.state !== before) draw();
-        return;
-      }
-      if (step !== 1 || hs?.state !== 'active') return;
-      const n = await api.hotspotArrivals().then((a) => a.arrivals.length).catch(() => null);
-      if (n === null) return;
-      if (known !== null && n > known) {
-        step = 2;
-        draw();
-      }
-      known = n;
-    })();
-  });
-
-  if (link.open) void load().then(draw);
+  onLeave(code.stop);
+  if (link.open) void code.start().then(draw);
   else draw();
   return section('Übers Netzwerk', 'Aufs Handy oder den Laptop, ganz ohne Kabel.', stage);
 }
@@ -317,23 +177,37 @@ function usbCard(ulid: string): HTMLElement {
   const progress = h('div', { class: 'space-y-2' }, h('div', { class: 'h-3 rounded-full bg-slate-700 overflow-hidden' }, bar), text);
   progress.hidden = true;
 
-  const buttons = (running: boolean) => {
-    start.disabled = running || drives.length === 0;
+  const buttons = (busyNow: boolean) => {
+    start.disabled = busyNow || drives.length === 0;
     eject.hidden = !drives.some((d) => d.managed);
-    eject.disabled = running;
+    eject.disabled = busyNow;
   };
+  let running = false;
   const find = async () => {
-    drives = await api.drives().then((d) => d.drives).catch(() => []);
+    const now = await api.drives().then((d) => d.drives).catch(() => drives);
+    const key = (l: Drive[]) => l.map((d) => d.device + d.name + d.size + d.fstype).join('|');
+    if (sel.options.length && key(now) === key(drives)) {
+      drives = now;
+      return;
+    }
+    const before = sel.value;
+    drives = now;
     sel.replaceChildren(
       ...(drives.length
         ? drives.map((d) => h('option', { value: d.device }, [d.name, d.size ? size(d.size) : '', d.fstype.toUpperCase()].filter(Boolean).join(', ')))
-        : [h('option', { value: '' }, 'Kein USB-Stick gefunden – bitte einstecken')]),
+        : [h('option', { value: '' }, 'Kein USB-Laufwerk angesteckt')]),
     );
+    if (drives.some((d) => d.device === before)) sel.value = before;
     sel.disabled = !drives.length;
-    buttons(false);
+    buttons(running);
   };
+  // Plugging in or pulling out shows by itself.
+  every(2000, () => {
+    if (!running) void find();
+  });
   const show = (job: ExportJob | null) => {
     if (!job) return;
+    running = job.running;
     progress.hidden = false;
     bar.style.width = `${job.total ? Math.round((job.done / job.total) * 100) : 0}%`;
     text.textContent = `${job.event}: ${job.done} von ${job.total} Fotos, ${size(job.bytes)}`;

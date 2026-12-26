@@ -262,11 +262,22 @@ pub async fn upload(
     Path(slot): Path<String>,
     body: Bytes,
 ) -> Result<Json<Theme>, ApiError> {
-    let slot = Slot::parse(&slot)?;
-    let raw = body.to_vec();
+    store(&st, &slot, body.to_vec()).await?;
+    Ok(Json(load_theme(&st).await?))
+}
+
+/// Put an image into a slot of the active event's design.
+pub(crate) async fn store(st: &AppState, slot: &str, raw: Vec<u8>) -> Result<(), ApiError> {
+    let slot = Slot::parse(slot)?;
+    let max_side = match slot {
+        Slot::Logo => 1600,
+        Slot::KioskBackground => 2560,
+        // Laid over the photos of a DSLR.
+        Slot::Frame => 6000,
+    };
     let encoded =
         tokio::task::spawn_blocking(move || -> Result<Vec<u8>, snap_imaging::ImagingError> {
-            let img = snap_imaging::decode(&raw)?;
+            let img = snap_imaging::decode_upload(&raw, max_side)?;
             if matches!(slot, Slot::KioskBackground) {
                 return snap_imaging::encode_jpeg(&img, 88);
             }
@@ -278,7 +289,7 @@ pub async fn upload(
         })
         .await
         .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
-        .map_err(|e| ApiError::bad_request(format!("kein gültiges Bild: {e}")))?;
+        .map_err(crate::intake::not_an_image)?;
 
     let dir = st.config.data_dir.join("branding");
     tokio::fs::create_dir_all(&dir).await?;
@@ -295,8 +306,7 @@ pub async fn upload(
     if matches!(slot, Slot::Frame) {
         settings::set(&st.db, keys::FRAME_ENABLED, "true").await?;
     }
-    drop_unused(&st, slot, &old).await?;
-    Ok(Json(load_theme(&st).await?))
+    drop_unused(st, slot, &old).await
 }
 
 pub async fn remove(

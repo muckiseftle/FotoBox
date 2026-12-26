@@ -17,8 +17,9 @@ Vollständig als Diff in `patches/snapstation.patch`.
    Neu: unter Linux über BlueZ (`org.bluez.LEAdvertisingManager1` auf dem
    Systembus, Typ `broadcast`, Apple-Herstellerdaten, 100 ms Intervall). Braucht
    kein root. Ohne diese Anzeige schalten iPhones AWDL gar nicht erst ein.
-2. **Nur senden** (`src/cli.rs`, Schalter `--send-only`):
+2. **Nur senden, Empfang auf Abruf** (`src/cli.rs`, Schalter `--send-only`):
    Es lauscht kein HTTPS-Empfänger, es wird nichts per mDNS angekündigt und
-   nichts empfangen. Die Fotobox kann damit nur Fotos verschicken, nie welche
-   annehmen.
+   nichts empfangen. Der Befehl `{"do":"receive","on":true}` schaltet den
+   Empfang zur Laufzeit ein und mit `false` wieder aus. So nimmt die Fotobox
+   nur an, solange im Admin jemand auf ein Bild wartet.
 3. `nekodrop-transfer/Cargo.toml`: Beispielprogramm außerhalb des Crates entfernt.

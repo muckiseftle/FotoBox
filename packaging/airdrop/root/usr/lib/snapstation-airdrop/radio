@@ -11,13 +11,13 @@
 #   - filin sendet und lauscht über eine Monitor-Schnittstelle daneben und
 #     stellt awdl0 bereit; seinen Zustand (wie viele Geräte er hört) liest nur
 #     der SnapStation-Server auf 127.0.0.1:9930 für Suche und Diagnose;
-#   - die AirDrop-Engine startet der SnapStation-Server selbst (nur senden).
+#   - die AirDrop-Engine startet der SnapStation-Server selbst.
 # Welcher Kanal: iPhones treffen sich je nach Land auf 44 (Europa, Japan) oder
 # 149 (USA, China, …). Der Funk beginnt mit dem Kanal, auf dem zuletzt ein Gerät
 # gefunden wurde, sonst mit dem des Landes. Findet die Suche im Kiosk niemanden,
 # bittet der Server um den anderen Kanal ($HOP_REQUEST).
-# Dazu: Bluetooth einschalten (Weckruf an die iPhones) und auf awdl0 keine
-# eingehenden Verbindungen zulassen. Beim Beenden bekommt NetworkManager die
+# Dazu: Bluetooth einschalten (Weckruf an die iPhones) und auf awdl0 nur die
+# AirDrop-Engine erreichbar machen. Beim Beenden bekommt NetworkManager die
 # Karte zurück.
 set -uo pipefail
 
@@ -141,6 +141,9 @@ table inet $NFT_TABLE {
         iifname "$HOST" udp dport 5353 accept
         # iPhones beantworten die Suche direkt an den fragenden Port.
         iifname "$HOST" udp sport 5353 udp dport 32768-65535 accept
+        # Empfang eines Bildes: Die Engine lauscht hier nur, solange im Admin das
+        # Fenster dafür offen ist, sonst antwortet niemand.
+        iifname "$HOST" tcp dport 8771-8779 accept
         iifname "$HOST" icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert, packet-too-big } accept
         iifname "$HOST" drop
     }

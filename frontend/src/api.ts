@@ -247,6 +247,16 @@ export interface AirdropFinding {
   text: string;
 }
 
+/** A picture coming in from a phone (only while the window for it is open). */
+export interface AirdropReceive {
+  state: 'waiting' | 'incoming' | 'received';
+  /** The booth shows up on phones nearby. */
+  listening: boolean;
+  from: string;
+  done: number;
+  total: number;
+  problem: string;
+}
 export interface AirdropStatus {
   available: boolean;
   enabled: boolean;
@@ -260,6 +270,7 @@ export interface AirdropStatus {
   unwilling: number;
   peers: AirdropPeer[];
   send: AirdropSend | null;
+  receive: AirdropReceive | null;
 }
 
 export interface EventInfo {
@@ -359,6 +370,20 @@ export interface NetworkInfo {
 
 /** Images that belong to the design of an event. */
 export type DesignSlot = 'logo' | 'kiosk-bg' | 'frame';
+/** Where a picture from a phone or a drive goes. */
+export type ImageTarget = DesignSlot | 'background';
+
+/** A USB stick or hard drive, for picking pictures. */
+export interface MediaDrive extends Drive {
+  state: 'ready' | 'opening' | 'error';
+  message: string;
+}
+export interface MediaEntry {
+  name: string;
+  folder: boolean;
+  size: number;
+  changed: number;
+}
 
 /** Whether this page runs on the booth itself (kiosk browser on localhost). */
 export function onBoothDevice(): boolean {
@@ -422,7 +447,7 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
     } catch {
       /* non-JSON error body */
     }
-    throw new Error(message);
+    throw Object.assign(new Error(message), { status: res.status });
   }
   return (await res.json()) as T;
 }
@@ -566,6 +591,23 @@ export const api = {
       body: JSON.stringify({ token, peer }),
     }),
   airdropCancel: () => request<{ ok: boolean }>('/api/airdrop/cancel', { method: 'POST' }),
+  /** Wait for a picture from a phone (renew while waiting), or stop and drop it. */
+  airdropReceive: (on: boolean) => request<{ ok: boolean }>('/api/airdrop/receive', json('POST', { on })),
+  airdropImageUrl: () => `/api/airdrop/receive/image?t=${Date.now()}`,
+  airdropTake: (target: ImageTarget) => request<{ ok: boolean }>('/api/airdrop/receive/take', json('POST', { target })),
+
+  // Pictures from a phone (link behind a QR code) or a USB drive
+  openIntake: (target: ImageTarget) => request<{ token: string; path: string }>('/api/intake', json('POST', { target })),
+  intake: (token: string) => request<{ opened: boolean; received: number }>(`/api/intake/${token}`),
+  closeIntake: (token: string) => request<{ ok: boolean }>(`/api/intake/${token}`, { method: 'DELETE' }),
+  mediaDrives: () => request<{ drives: MediaDrive[] }>('/api/media'),
+  mediaFolder: (device: string, path: string) =>
+    request<{ entries: MediaEntry[]; more: boolean }>(`/api/media/folder?${new URLSearchParams({ device, path })}`),
+  mediaThumb: (device: string, path: string, changed: number) =>
+    `/api/media/thumb?${new URLSearchParams({ device, path, v: String(changed) })}`,
+  mediaTake: (device: string, path: string, target: ImageTarget) =>
+    request<{ ok: boolean }>('/api/media/take', json('POST', { device, path, target })),
+
   /** How many phones have picked up this photo via the guest WiFi. */
   hotspotPairing: (token: string) =>
     request<{ devices: number }>(`/api/hotspot/pairing?token=${encodeURIComponent(token)}`),

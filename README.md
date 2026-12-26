@@ -57,6 +57,9 @@ man alle Bilder ansehen, auswählen und laden kann.
 Erst das Event wählen, dann erscheinen seine Einstellungen. Ist der Laptop zum Tablet umgeklappt, kommt beim
 Tippen eine Bildschirmtastatur. Es geht auch bequem vom Handy oder von einem anderen Rechner im selben Netz.
 
+**Logo und Hintergrund** kommen so auf die Box: USB-Stick oder Festplatte anstecken (NTFS, exFAT und FAT32 öffnen
+sich von selbst), mit dem Handy einen QR-Code scannen oder das Bild per AirDrop schicken.
+
 ## Das kann sie
 
 | Bereich | Das ist drin |
@@ -152,7 +155,8 @@ läuft alles mit einer Testkamera weiter, praktisch zum Einrichten zu Hause.
 - Der Link für ein ganzes Event zeigt allen, die ihn haben, alle Fotos dieses Events. Er läuft auf Wunsch ab und
   lässt sich jederzeit schließen.
 - Einstellungen sind durch ein Passwort geschützt (Argon2, Sitzung in einem HttpOnly-Cookie).
-- AirDrop sendet nur und nimmt nichts an.
+- AirDrop nimmt nur etwas an, solange du in den Einstellungen auf ein Bild fürs Design wartest. Verwendet wird es
+  erst, wenn du es dort bestätigst.
 - Die Box ist für das eigene Netz gedacht und spricht HTTP. Wer sie ins Internet stellt, braucht einen
   Reverse-Proxy mit TLS davor.
 

@@ -1,4 +1,5 @@
 import { api, type DesignSlot, type Theme } from '../api';
+import { imagePicker } from '../image-sheet';
 import { choice, field, section, toggle } from '../form';
 import { drawFrame, frameBlob, type FrameFormat, type FrameSpec, type FrameStyle } from '../frames';
 import { onLeave } from '../lifecycle';
@@ -150,9 +151,8 @@ export function renderDesign(app: HTMLElement): void {
 
   // ---- Images ---------------------------------------------------------------
   const image = (slot: DesignSlot, url: () => string, title: string, note: string, tall: boolean) => {
-    const file = h('input', { type: 'file', accept: 'image/png,image/jpeg,image/webp', class: 'hidden' }) as HTMLInputElement;
     const img = h('img', { class: 'rounded-lg bg-slate-700 object-contain ' + (tall ? 'h-20' : 'h-14 max-w-40 p-1.5'), alt: '' });
-    const pick = h('button', { type: 'button', class: cls.ghost, onclick: () => file.click() }) as HTMLButtonElement;
+    const pick = h('button', { type: 'button', class: cls.ghost, }) as HTMLButtonElement;
     const remove = h('button', { type: 'button', class: cls.ghost + ' px-3!', 'aria-label': `${title} entfernen` }, icon('trash', 20)) as HTMLButtonElement;
     const draw = () => {
       img.hidden = remove.hidden = !url();
@@ -168,11 +168,13 @@ export function renderDesign(app: HTMLElement): void {
       paint();
       toast('Gespeichert');
     };
-    file.addEventListener('change', () => {
-      const f = file.files?.[0];
-      file.value = '';
-      if (f) void busy(pick, () => api.uploadDesign(slot, f).then(take, fail)).then(draw);
+    const picker = imagePicker({
+      target: slot,
+      title,
+      upload: (f) => busy(pick, () => api.uploadDesign(slot, f).then(take)).finally(draw),
+      arrived: () => api.getTheme().then(take),
     });
+    pick.addEventListener('click', picker.open);
     remove.addEventListener('click', () => void busy(remove, () => api.removeDesign(slot).then(take, fail)));
     draw();
     return {
@@ -181,7 +183,7 @@ export function renderDesign(app: HTMLElement): void {
         'div',
         { class: 'py-4 flex flex-wrap items-center justify-between gap-4' },
         h('div', { class: 'min-w-0 flex-1 basis-56' }, h('span', { class: 'block font-medium' }, title), h('span', { class: 'block text-pretty ' + cls.muted }, note)),
-        h('div', { class: 'flex flex-wrap items-center gap-2' }, img, pick, remove, file),
+        h('div', { class: 'flex flex-wrap items-center gap-2' }, img, pick, remove, picker.input),
       ),
     };
   };

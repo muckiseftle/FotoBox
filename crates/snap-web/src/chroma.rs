@@ -115,15 +115,27 @@ pub async fn upload_background(
     Query(q): Query<UploadQuery>,
     body: Bytes,
 ) -> Result<Json<Value>, ApiError> {
-    let raw = body.to_vec();
+    let name = q.name.unwrap_or_else(|| "Hintergrund".to_string());
+    let bg = add_background(&st, &name, body.to_vec()).await?;
+    Ok(Json(
+        json!({ "ulid": bg.ulid, "name": bg.name, "url": format!("/bg/{}", bg.ulid) }),
+    ))
+}
+
+/// Store an image as a background for the photos.
+pub(crate) async fn add_background(
+    st: &AppState,
+    name: &str,
+    raw: Vec<u8>,
+) -> Result<Background, ApiError> {
     let jpeg =
         tokio::task::spawn_blocking(move || -> Result<Vec<u8>, snap_imaging::ImagingError> {
-            let img = snap_imaging::decode(&raw)?;
+            let img = snap_imaging::decode_upload(&raw, 6000)?;
             snap_imaging::encode_jpeg(&img, 90)
         })
         .await
         .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
-        .map_err(|e| ApiError::bad_request(format!("kein gültiges Bild: {e}")))?;
+        .map_err(crate::intake::not_an_image)?;
 
     let dir = st.config.data_dir.join("backgrounds");
     tokio::fs::create_dir_all(&dir).await?;
@@ -131,11 +143,7 @@ pub async fn upload_background(
     let rel = format!("backgrounds/{ulid}.jpg");
     tokio::fs::write(st.config.data_dir.join(&rel), &jpeg).await?;
 
-    let name = q.name.unwrap_or_else(|| "Hintergrund".to_string());
-    let bg = Background::insert(&st.db, &name, &rel).await?;
-    Ok(Json(
-        json!({ "ulid": bg.ulid, "name": bg.name, "url": format!("/bg/{}", bg.ulid) }),
-    ))
+    Ok(Background::insert(&st.db, name, &rel).await?)
 }
 
 pub async fn list_backgrounds(

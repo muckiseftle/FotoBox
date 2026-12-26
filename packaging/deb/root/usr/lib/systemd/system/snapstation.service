@@ -26,7 +26,7 @@ Environment=SNAP_UPDATE_REQUEST=/var/lib/snapstation/update-request
 # richtet daraufhin den Hotspot mit NetworkManager ein.
 Environment=SNAP_HOTSPOT_CONFIG=/var/lib/snapstation/hotspot.json
 # AirDrop (Paket snapstation-airdrop): der Server startet diese Engine selbst,
-# nur zum Senden; den Funk dazu schaltet snapstation-hotspot ein.
+# Empfang nur, solange im Admin das Fenster dafür offen ist; den Funk dazu schaltet snapstation-hotspot ein.
 Environment=SNAP_AIRDROP_ENGINE=/usr/lib/snapstation-airdrop/nekodrop-airdrop
 # Drucker suchen: snapstation-printer-setup.path richtet sie in CUPS ein.
 Environment=SNAP_PRINTER_REQUEST=/var/lib/snapstation/printer-request

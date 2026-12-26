@@ -231,16 +231,26 @@ diff --git upstream/nekodrop-airdrop/src/beacon.rs nekodrop-airdrop/crates/nekod
 diff --git upstream/nekodrop-airdrop/src/cli.rs nekodrop-airdrop/crates/nekodrop-airdrop/src/cli.rs
 --- upstream/nekodrop-airdrop/src/cli.rs
 +++ nekodrop-airdrop/crates/nekodrop-airdrop/src/cli.rs
-@@ -37,6 +37,8 @@
+@@ -16,7 +16,7 @@
+ use std::net::Ipv6Addr;
+ use std::path::PathBuf;
+ use std::process::ExitCode;
+-use std::sync::atomic::Ordering;
++use std::sync::atomic::{AtomicBool, Ordering};
+ use std::sync::{Arc, Mutex};
+ use std::time::{Duration, Instant};
+ use tokio::sync::{mpsc, watch};
+@@ -37,6 +37,9 @@
      loopback: bool,
      peers: HashMap<String, (Ipv6Addr, u16)>,
      trace: bool,
-+    /// Only send: no receiver listens, nothing is announced, nothing comes in.
++    /// Only send: no receiver listens, nothing is announced, nothing comes in
++    /// until the driving program says {"do":"receive","on":true}.
 +    send_only: bool,
  }
  
  fn default_host_name() -> String {
-@@ -92,6 +94,7 @@
+@@ -92,6 +95,7 @@
      let mut loopback = false;
      let mut peers = HashMap::new();
      let mut trace = false;
@@ -248,7 +258,7 @@ diff --git upstream/nekodrop-airdrop/src/cli.rs nekodrop-airdrop/crates/nekodrop
  
      let mut it = raw_args.iter();
      while let Some(arg) = it.next() {
-@@ -125,9 +128,10 @@
+@@ -125,9 +129,10 @@
                  peers.insert(k, v);
              }
              "--trace" => trace = true,
@@ -260,7 +270,7 @@ diff --git upstream/nekodrop-airdrop/src/cli.rs nekodrop-airdrop/crates/nekodrop
                  );
                  return Ok(ParseOutcome::Help);
              }
-@@ -149,6 +153,7 @@
+@@ -149,6 +154,7 @@
          loopback,
          peers,
          trace,
@@ -268,23 +278,62 @@ diff --git upstream/nekodrop-airdrop/src/cli.rs nekodrop-airdrop/crates/nekodrop
      }))
  }
  
-@@ -363,6 +368,7 @@
+@@ -356,6 +362,10 @@
+     let scope_cell = Arc::new(Mutex::new(Option::<u32>::None));
+     let (stop_tx, mut stop_rx) = watch::channel(false);
+ 
++    // Switched at run time with {"do":"receive","on":…}.
++    let may_receive = Arc::new(AtomicBool::new(!args.send_only));
++    let receive_changed = Arc::new(tokio::sync::Notify::new());
++
+     let link_task = {
+         let events = events.clone();
+         let receiving = receiving.clone();
+@@ -363,6 +373,8 @@
          let scope_cell = scope_cell.clone();
          let iface = args.iface.clone();
          let loopback = args.loopback;
-+        let send_only = args.send_only;
++        let may_receive = may_receive.clone();
++        let receive_changed = receive_changed.clone();
          tokio::spawn(async move {
              let subscription = (!loopback).then(netif::subscribe).flatten();
              let mut last_tick = std::time::SystemTime::now();
-@@ -403,7 +409,7 @@
+@@ -401,9 +413,14 @@
+                     next_bind = Instant::now();
+                     events.say("link", json!({"up": found.is_some()}));
                  }
++                let wanted = may_receive.load(Ordering::Acquire);
++                if !wanted && receiving.lock().await.active() {
++                    receiving.lock().await.stop(None).await;
++                    next_bind = Instant::now();
++                }
                  if let Some((idx, addr)) = found {
                      let is_active = receiving.lock().await.active();
 -                    if !is_active && Instant::now() >= next_bind {
-+                    if !send_only && !is_active && Instant::now() >= next_bind {
++                    if wanted && !is_active && Instant::now() >= next_bind {
                          next_bind = Instant::now() + BIND_RETRY;
                          receiving.lock().await.start(idx, addr);
                      }
+@@ -413,6 +430,7 @@
+                 } else { LINK_POLL };
+                 tokio::select! {
+                     _ = tokio::time::sleep(poll) => {}
++                    _ = receive_changed.notified() => {}
+                     _ = netif::changed(), if subscription.is_some() => {
+                         tokio::time::sleep(Duration::from_millis(75)).await;
+                     }
+@@ -466,6 +484,11 @@
+                 let on = cmd.get("on").and_then(|v| v.as_bool()).unwrap_or(false);
+                 looking.lock().await.look(on).await;
+             }
++            "receive" => {
++                let on = cmd.get("on").and_then(|v| v.as_bool()).unwrap_or(false);
++                may_receive.store(on, Ordering::Release);
++                receive_changed.notify_one();
++            }
+             "send" => {
+                 let id = cmd
+                     .get("id")
 diff --git upstream/nekodrop-transfer/Cargo.toml nekodrop-airdrop/crates/nekodrop-transfer/Cargo.toml
 --- upstream/nekodrop-transfer/Cargo.toml
 +++ nekodrop-airdrop/crates/nekodrop-transfer/Cargo.toml

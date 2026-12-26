@@ -33,6 +33,21 @@ const MAX_IMAGE_SIDE: u32 = 16_384;
 /// Dimension/allocation limits are enforced so a maliciously crafted upload
 /// cannot exhaust memory (see [`MAX_IMAGE_PIXELS`]).
 pub fn decode(bytes: &[u8]) -> Result<DynamicImage> {
+    decode_with(bytes, false)
+}
+
+/// Like [`decode`], turned the way the camera was held (EXIF) and no larger
+/// than `max_side`: for pictures people bring along from phones and drives.
+pub fn decode_upload(bytes: &[u8], max_side: u32) -> Result<DynamicImage> {
+    let img = decode_with(bytes, true)?;
+    Ok(if img.width().max(img.height()) > max_side {
+        img.resize(max_side, max_side, image::imageops::FilterType::Triangle)
+    } else {
+        img
+    })
+}
+
+fn decode_with(bytes: &[u8], upright: bool) -> Result<DynamicImage> {
     let mut reader = image::ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
         .map_err(|e| ImagingError::Decode(e.to_string()))?;
@@ -44,9 +59,19 @@ pub fn decode(bytes: &[u8]) -> Result<DynamicImage> {
     limits.max_alloc = Some(MAX_IMAGE_PIXELS * 4);
     reader.limits(limits);
 
-    let img = reader
-        .decode()
+    let mut decoder = reader
+        .into_decoder()
         .map_err(|e| ImagingError::Decode(e.to_string()))?;
+    let turn = if upright {
+        image::ImageDecoder::orientation(&mut decoder).ok()
+    } else {
+        None
+    };
+    let mut img =
+        DynamicImage::from_decoder(decoder).map_err(|e| ImagingError::Decode(e.to_string()))?;
+    if let Some(turn) = turn {
+        img.apply_orientation(turn);
+    }
 
     if u64::from(img.width()) * u64::from(img.height()) > MAX_IMAGE_PIXELS {
         return Err(ImagingError::Decode(format!(
@@ -192,6 +217,25 @@ mod tests {
             .write_image(img.as_raw(), w, h, image::ExtendedColorType::Rgb8)
             .unwrap();
         buf
+    }
+
+    #[test]
+    fn uploads_are_turned_upright_and_shrunk() {
+        // "Rotate 90° clockwise" in the EXIF data, as phones write it.
+        let exif = b"Exif\0\0MM\0*\0\0\0\x08\0\x01\x01\x12\0\x03\0\0\0\x01\0\x06\0\0\0\0\0\0";
+        let plain = sample_jpeg(400, 200);
+        let mut turned = plain[..2].to_vec();
+        turned.extend([0xff, 0xe1]);
+        turned.extend((exif.len() as u16 + 2).to_be_bytes());
+        turned.extend(exif);
+        turned.extend(&plain[2..]);
+        let size = |b: &[u8], max| {
+            let i = decode_upload(b, max).unwrap();
+            (i.width(), i.height())
+        };
+        assert_eq!(size(&plain, 1000), (400, 200));
+        assert_eq!(size(&turned, 1000), (200, 400));
+        assert_eq!(size(&turned, 100), (50, 100));
     }
 
     #[test]

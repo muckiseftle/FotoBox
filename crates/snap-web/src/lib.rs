@@ -14,6 +14,8 @@ mod error;
 mod events;
 mod export_link;
 mod hotspot;
+mod intake;
+mod media;
 mod network;
 mod options;
 mod pages;
@@ -134,6 +136,15 @@ pub fn router(state: AppState) -> Router {
         .route("/airdrop/send", post(airdrop::send))
         .route("/airdrop/cancel", post(airdrop::cancel))
         .route("/airdrop/diagnose", get(airdrop::diagnose))
+        .route("/airdrop/receive", post(airdrop::receive))
+        .route("/airdrop/receive/image", get(airdrop::received_image))
+        .route("/airdrop/receive/take", post(airdrop::take_received))
+        .route("/intake", post(intake::open))
+        .route("/intake/{token}", get(intake::status).delete(intake::close))
+        .route("/media", get(media::drives))
+        .route("/media/folder", get(media::folder))
+        .route("/media/thumb", get(media::thumb))
+        .route("/media/take", post(media::take))
         .route("/share/email", post(share::share_email))
         .route(
             "/email/settings",
@@ -178,7 +189,7 @@ pub fn router(state: AppState) -> Router {
             events::guard_event,
         ))
         // Allow image uploads (backgrounds, logos) larger than the 2 MB default.
-        .layer(axum::extract::DefaultBodyLimit::max(25 * 1024 * 1024));
+        .layer(axum::extract::DefaultBodyLimit::max(intake::MAX_BYTES));
 
     Router::new()
         .nest("/api", api)
@@ -190,6 +201,12 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/e/{token}/fotos.zip",
             get(export_link::zip_all).post(export_link::zip_some),
+        )
+        .route(
+            "/u/{token}",
+            get(intake::page)
+                .post(intake::receive)
+                .layer(axum::extract::DefaultBodyLimit::max(intake::MAX_BYTES)),
         )
         .route("/d/{token}", get(share::download_page))
         .route("/portal", get(hotspot::portal_page))
@@ -241,6 +258,8 @@ pub async fn serve(
     tokio::spawn(share::process_queue(state.clone()));
     // AirDrop engine (only on SnapStation-OS with the snapstation-airdrop package).
     tokio::spawn(airdrop::supervise(state.clone()));
+    // Lets go of USB drives nobody is looking through any more.
+    tokio::spawn(media::tidy_up());
 
     let app = router(state);
     let listener = tokio::net::TcpListener::bind(bind).await?;

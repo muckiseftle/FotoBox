@@ -58,6 +58,12 @@ Neustart/Ausschalten.
   **USB-Stick/USB-Festplatte** schreiben (Ordner `SnapStation`). Die Fotos
   werden ohne erneute Kompression gepackt; auf FAT32-Sticks teilt die Box das
   ZIP in Teile unter 4 GB. Danach **Sicher entfernen** tippen.
+- **Logo, Hintergrund und Rahmen** (Design, Hintergrund): **Hochladen** öffnet an
+  der Box ein Fenster mit allen Wegen. **USB-Laufwerk:** Stick oder Festplatte
+  anstecken, sie erscheint ohne Neuladen und wird nur zum Lesen eingehängt
+  (NTFS, exFAT, FAT32, ext4; nicht APFS und BitLocker), darf also einfach wieder ab.
+  **AirDrop:** am iPhone Teilen → AirDrop → Name der Fotobox. **Gäste-WLAN**
+  oder **WLAN vor Ort:** QR-Code scannen und auf dem Handy ein Bild aussuchen.
 - **Export übers Netzwerk:** Events → **Fotos exportieren** → **QR-Code
   erzeugen**. Handy oder Laptop öffnet damit alle Fotos des Events: ansehen,
   auswählen, einzeln oder als ZIP laden. Es geht übers Gäste-WLAN (ohne
@@ -152,10 +158,12 @@ Grenzen (bitte vor dem Einsatz mit dem eigenen iPhone ausprobieren):
   es **kein Gäste-WLAN und kein WLAN für die Fotobox selbst** – dann einen
   USB-WLAN-Stick dazu oder LAN-Kabel/USB-Tethering.
 
-Sicherheit: Die Fotobox **sendet nur** und nimmt nie etwas an. Auf `awdl0`
-lauscht kein Dienst; eine Firewall (`nft list table inet snapstation_awdl`)
-lässt dort nur Antworten auf eigene Verbindungen und die Gerätesuche (mDNS)
-herein. Die AirDrop-Schnittstelle der Fotobox ist nur am Kiosk und für den
+Sicherheit: Die Fotobox nimmt nur etwas an, solange im Admin das Fenster
+**Hochladen → AirDrop** offen ist: ein Bild bis 40 MB, das erst nach
+**Verwenden** ins Design kommt. Sonst lauscht auf `awdl0` kein Dienst. Eine
+Firewall (`nft list table inet snapstation_awdl`) lässt dort nur die Ports der
+Engine (8771–8779), Antworten auf eigene Verbindungen und die Gerätesuche
+(mDNS) herein. Die AirDrop-Schnittstelle der Fotobox ist nur am Kiosk und für den
 Admin erreichbar, und sie verschickt nur Fotos aus dem Fotoordner.
 
 Technik: `snapstation-airdrop.service` (Status:

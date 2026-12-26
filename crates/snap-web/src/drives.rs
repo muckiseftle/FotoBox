@@ -1,4 +1,4 @@
-//! USB drives for photo exports.
+//! USB drives for photo exports and for pictures brought along (`media.rs`).
 //!
 //! On Linux the drives come from `lsblk` (no root needed). Drives that are
 //! not mounted yet are mounted through udisks (`udisksctl`), which the
@@ -36,6 +36,14 @@ impl Drive {
 
 /// Removable drives that can take an export.
 pub async fn list() -> Vec<Drive> {
+    let mut all = plugged_in().await;
+    all.retain(|d| !d.managed || !d.fstype.is_empty());
+    all
+}
+
+/// Everything plugged in, also disks without a file system the booth knows
+/// (`managed` with an empty `fstype`).
+pub async fn plugged_in() -> Vec<Drive> {
     #[cfg(target_os = "linux")]
     {
         if let Some(drives) = linux::list().await {
@@ -47,18 +55,45 @@ pub async fn list() -> Vec<Drive> {
 
 /// Mount `device` (one of [`list`]) and return its mount point.
 pub async fn mount(device: &str) -> Result<String, String> {
+    // Possibly open read-only, for looking through its pictures.
+    crate::media::release(device).await;
     let drive = find(device).await?;
     if let Some(mp) = drive.mountpoint {
         return Ok(mp);
     }
     #[cfg(target_os = "linux")]
     {
-        linux::udisks(&["mount", "-b", device]).await?;
+        linux::mount(device, &[]).await?;
         if let Some(mp) = find(device).await?.mountpoint {
             return Ok(mp);
         }
     }
     Err("Der Datenträger konnte nicht eingebunden werden.".into())
+}
+
+/// Mount `device` read-only, to look for pictures on it.
+pub async fn mount_to_look(device: &str) -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    {
+        linux::mount(device, &["-o", "ro"]).await
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = device;
+        Err("Das Laufwerk ist nicht eingebunden.".into())
+    }
+}
+
+pub async fn unmount(device: &str) -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    {
+        linux::udisks(&["unmount", "-b", device]).await
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = device;
+        Ok(())
+    }
 }
 
 /// Unmount and power off `device` so the stick can be pulled safely.
@@ -193,14 +228,36 @@ mod linux {
             Ok(())
         } else {
             let err = String::from_utf8_lossy(&out.stderr);
-            let msg = err.lines().last().unwrap_or("").trim();
+            // One paragraph, sometimes with an empty line after it.
+            let msg = err.split_whitespace().collect::<Vec<_>>().join(" ");
             Err(if msg.contains("NotAuthorized") {
                 "Keine Berechtigung zum Einbinden (polkit-Regel fehlt).".to_string()
             } else if msg.contains("target is busy") || msg.contains("busy") {
                 "Der Datenträger wird noch benutzt – kurz warten und erneut versuchen.".to_string()
+            } else if msg.contains("dirty") || msg.contains("hibernat") || msg.contains("unclean") {
+                "Windows hat dieses Laufwerk nicht sauber geschlossen. Bitte dort noch einmal anstecken und „Auswerfen“ wählen.".to_string()
             } else {
-                format!("Datenträger: {msg}")
+                tracing::warn!("udisksctl {}: {msg}", args.join(" "));
+                "Das Laufwerk lässt sich nicht öffnen. Bitte neu anstecken oder ein anderes nehmen."
+                    .to_string()
             })
+        }
+    }
+
+    /// Mount, with a little patience: a drive just plugged in is there for the
+    /// kernel a moment before udisks knows it.
+    pub async fn mount(device: &str, options: &[&str]) -> Result<(), String> {
+        let args = [&["mount", "-b", device], options].concat();
+        let mut tries = 0;
+        loop {
+            tries += 1;
+            match udisks(&args).await {
+                Err(why) if tries < 8 => {
+                    tracing::debug!("{device}, try {tries}: {why}");
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                }
+                done => return done,
+            }
         }
     }
 
@@ -210,7 +267,9 @@ mod linux {
                 "-J",
                 "-b",
                 "-o",
-                "PATH,TYPE,RM,HOTPLUG,TRAN,FSTYPE,LABEL,SIZE,MOUNTPOINT,MODEL",
+                // Without NAME, lsblk prints a flat list: no partitions below
+                // their disk, and so no drive at all.
+                "NAME,PATH,TYPE,RM,HOTPLUG,TRAN,FSTYPE,LABEL,SIZE,MOUNTPOINT,MODEL,PARTTYPE",
             ])
             .output()
             .await
@@ -236,8 +295,39 @@ mod linux {
             .unwrap_or(0)
     }
 
-    /// Mountable file systems on removable / USB disks.
-    pub fn parse(json: &Value) -> Vec<Drive> {
+    /// Partitions people never put pictures on: EFI system, Microsoft
+    /// recovery and reserved, Apple boot.
+    const SYSTEM_PARTITIONS: [&str; 4] = [
+        "c12a7328-f81f-11d2-ba4b-00a0c93ec93b",
+        "de94bba4-06d1-4d40-a16a-bfd50179d6ac",
+        "e3c9e316-0b5c-4db8-817d-f92df00215ae",
+        "426f6f74-0000-11aa-aa11-00306543ecac",
+    ];
+
+    /// Whether a disk hangs on a port that is reachable from outside although
+    /// it does not call itself removable, like an SSD on Thunderbolt/USB4.
+    pub fn external(device: &str) -> bool {
+        let Some(name) = device.strip_prefix("/dev/") else {
+            return false;
+        };
+        let Ok(mut dir) = std::fs::canonicalize(format!("/sys/block/{name}/device")) else {
+            return false;
+        };
+        while dir.starts_with("/sys/devices") {
+            if std::fs::read_to_string(dir.join("removable")).is_ok_and(|r| r.trim() == "removable")
+            {
+                return true;
+            }
+            if !dir.pop() {
+                break;
+            }
+        }
+        false
+    }
+
+    /// File systems on removable / USB disks; a disk without any is listed
+    /// itself, with an empty `fstype`.
+    pub fn parse(json: &Value, external: impl Fn(&str) -> bool) -> Vec<Drive> {
         let mut out = Vec::new();
         let Some(disks) = json.get("blockdevices").and_then(Value::as_array) else {
             return out;
@@ -245,11 +335,17 @@ mod linux {
         for disk in disks {
             let removable = truthy(&disk["rm"])
                 || truthy(&disk["hotplug"])
-                || disk["tran"].as_str() == Some("usb");
-            if !removable || disk["type"].as_str() != Some("disk") {
+                || disk["tran"].as_str() == Some("usb")
+                || external(&text(&disk["path"]));
+            // An empty card reader is a disk of size 0, a floppy drive one of 4 KB.
+            if !removable
+                || disk["type"].as_str() != Some("disk")
+                || size(&disk["size"]) < 1_000_000
+            {
                 continue;
             }
             let model = text(&disk["model"]);
+            let before = out.len();
             let parts: Vec<&Value> = disk
                 .get("children")
                 .and_then(Value::as_array)
@@ -258,6 +354,10 @@ mod linux {
             for p in parts {
                 let fstype = text(&p["fstype"]);
                 if fstype.is_empty() || fstype == "swap" || fstype.ends_with("_member") {
+                    continue;
+                }
+                let kind = text(&p["parttype"]).to_lowercase();
+                if SYSTEM_PARTITIONS.contains(&kind.as_str()) {
                     continue;
                 }
                 let device = text(&p["path"]);
@@ -285,12 +385,27 @@ mod linux {
                     managed: true,
                 });
             }
+            if out.len() == before {
+                let device = text(&disk["path"]);
+                out.push(Drive {
+                    name: if model.is_empty() {
+                        device.clone()
+                    } else {
+                        model
+                    },
+                    device,
+                    size: size(&disk["size"]),
+                    fstype: String::new(),
+                    mountpoint: None,
+                    managed: true,
+                });
+            }
         }
         out
     }
 
     pub async fn list() -> Option<Vec<Drive>> {
-        Some(parse(&lsblk().await?))
+        Some(parse(&lsblk().await?, external))
     }
 
     /// The whole disk a partition belongs to (for power-off).
@@ -325,12 +440,27 @@ mod linux {
                    "children":[{"path":"/dev/sda1","type":"part","rm":true,"hotplug":true,"tran":null,
                      "fstype":"vfat","label":"FOTOS","size":31913934848,"mountpoint":null,"model":null}]},
                   {"path":"/dev/sdb","type":"disk","rm":"1","hotplug":"1","tran":"usb",
-                   "fstype":"exfat","label":null,"size":"64000000000","mountpoint":"/media/snapstation/X","model":"Stick"}
+                   "fstype":"exfat","label":null,"size":"64000000000","mountpoint":"/media/snapstation/X","model":"Stick"},
+                  {"path":"/dev/sdc","type":"disk","rm":false,"hotplug":true,"tran":"usb",
+                   "fstype":null,"label":null,"size":2000398934016,"mountpoint":null,"model":"Elements",
+                   "children":[
+                    {"path":"/dev/sdc1","type":"part","fstype":"vfat","label":"EFI","size":209715200,"mountpoint":null,
+                     "parttype":"C12A7328-F81F-11D2-BA4B-00A0C93EC93B"},
+                    {"path":"/dev/sdc2","type":"part","fstype":"ntfs","label":"Bilder","size":2000000000000,"mountpoint":null,
+                     "parttype":"ebd0a0a2-b9e5-4433-87c0-68b6b72699c7"}]},
+                  {"path":"/dev/sdd","type":"disk","rm":true,"hotplug":true,"tran":"usb",
+                   "fstype":null,"label":null,"size":0,"mountpoint":null,"model":"Card Reader"},
+                  {"path":"/dev/sde","type":"disk","rm":true,"hotplug":true,"tran":"usb",
+                   "fstype":null,"label":null,"size":8000000000,"mountpoint":null,"model":"Leer"},
+                  {"path":"/dev/nvme1n1","type":"disk","rm":false,"hotplug":false,"tran":"nvme",
+                   "fstype":"ntfs","label":"T7","size":1000000000,"mountpoint":null,"model":"X"}
                 ]}"#,
             )
             .unwrap();
-            let d = parse(&json);
-            assert_eq!(d.len(), 2);
+            let d = parse(&json, |dev| dev == "/dev/nvme1n1");
+            let names: Vec<_> = d.iter().map(|x| x.name.as_str()).collect();
+            assert_eq!(names, ["FOTOS", "Stick", "Bilder", "Leer", "T7"]);
+            assert_eq!(d[3].fstype, "");
             assert_eq!(d[0].device, "/dev/sda1");
             assert_eq!(d[0].name, "FOTOS");
             assert_eq!(d[0].mountpoint, None);

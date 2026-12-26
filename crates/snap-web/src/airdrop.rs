@@ -6,8 +6,13 @@
 //! - the root helper starts the radio (`snapstation-airdrop.service`), which
 //!   turns the WiFi card into an AWDL link `awdl0` and switches Bluetooth on;
 //! - this module runs the AirDrop engine from that package as a child process
-//!   in send-only mode and talks to it in JSON lines over stdin/stdout. It is
+//!   in send-only mode (receiving is switched on per window) and talks to it
+//!   in JSON lines over stdin/stdout. It is
 //!   never linked into SnapStation.
+//!
+//! The other way round, a phone can send one picture for the design while the
+//! admin has the window for it open ([`receive`]): only then does the engine
+//! listen, and the picture is used only after the admin has seen it.
 //!
 //! Only the kiosk on the box itself (loopback) or a logged-in admin may look
 //! for devices or send: guests in the LAN or the guest WiFi never see the
@@ -55,6 +60,9 @@ const HOP_AFTER: Duration = Duration::from_secs(9);
 const MAX_HOPS: u8 = 4;
 /// The link is down for a moment while the radio changes channel.
 const HOP_GRACE: Duration = Duration::from_secs(12);
+/// Someone still has to find the picture on the phone and open "Share", so
+/// waiting for a sender is slower to try the other channel.
+const HOP_AFTER_RECEIVING: Duration = Duration::from_secs(20);
 /// The radio's own state (what it hears), only reachable on the box itself.
 const RADIO_API: &str = "127.0.0.1:9930";
 
@@ -209,6 +217,37 @@ struct Heard {
     devices: usize,
 }
 
+/// A picture coming in from a phone, while the admin has the window open.
+#[derive(Clone, Default, Serialize)]
+struct Receive {
+    /// `waiting`, `incoming` or `received`.
+    state: &'static str,
+    /// The booth shows up on phones nearby.
+    listening: bool,
+    from: String,
+    done: u64,
+    total: u64,
+    /// Why the last offer came to nothing.
+    problem: String,
+    /// The engine's name of the transfer.
+    #[serde(skip)]
+    id: String,
+    #[serde(skip)]
+    file: Option<PathBuf>,
+    #[serde(skip)]
+    until: Option<Instant>,
+}
+
+impl Receive {
+    fn wait_again(&mut self, problem: &str) {
+        self.state = "waiting";
+        self.id.clear();
+        self.done = 0;
+        self.total = 0;
+        self.problem = problem.to_string();
+    }
+}
+
 #[derive(Default)]
 struct Engine {
     tx: Option<mpsc::UnboundedSender<String>>,
@@ -230,6 +269,7 @@ struct Engine {
     search: Option<Search>,
     peers: Vec<Peer>,
     send: Option<Sending>,
+    receive: Option<Receive>,
     error: String,
     next_send: u64,
 }
@@ -250,6 +290,7 @@ static ENGINE: Mutex<Engine> = Mutex::new(Engine {
     search: None,
     peers: Vec::new(),
     send: None,
+    receive: None,
     error: String::new(),
     next_send: 1,
 });
@@ -301,6 +342,11 @@ impl Engine {
         // The kiosk may still have its sheet open: search again.
         if self.look_until.is_some() {
             self.command(json!({"do": "look", "on": true}));
+        }
+        if let Some(r) = self.receive.as_mut().filter(|r| r.state != "received") {
+            r.listening = false;
+            r.wait_again("");
+            self.command(json!({"do": "receive", "on": true}));
         }
         self.generation
     }
@@ -402,6 +448,13 @@ impl Engine {
                 cur.reason = clip(s("reason"), 60);
                 cur.updated = Some(Instant::now());
             }
+            "receiving" => {
+                if let Some(r) = self.receive.as_mut() {
+                    r.listening = v.get("on").and_then(Value::as_bool).unwrap_or(false);
+                }
+            }
+            "asked" => self.offered(v),
+            "answered" | "incoming" | "stored" | "lost" => self.arriving(s("event"), v),
             "error" | "fatal" => {
                 self.error = clip(&format!("{} {}", s("reason"), s("detail")), 200)
                     .trim()
@@ -410,6 +463,117 @@ impl Engine {
             }
             _ => {}
         }
+    }
+
+    /// A phone wants to send something: take one picture, nothing else.
+    fn offered(&mut self, v: &Value) {
+        let id = v.get("id").and_then(Value::as_str).unwrap_or_default();
+        let empty = Vec::new();
+        let files = v.get("files").and_then(Value::as_array).unwrap_or(&empty);
+        let picture = files.iter().any(|f| {
+            let kind = f.get("type").and_then(Value::as_str).unwrap_or_default();
+            let name = f.get("name").and_then(Value::as_str).unwrap_or_default();
+            looks_like_picture(name) || matches!(kind, "public.heic" | "public.image")
+        });
+        let total = v.get("total").and_then(Value::as_u64).unwrap_or(0);
+        let mut accept = false;
+        if let Some(r) = self.receive.as_mut().filter(|r| r.state == "waiting") {
+            r.from = clip(
+                v.get("sender").and_then(Value::as_str).unwrap_or_default(),
+                64,
+            );
+            if !picture {
+                r.problem = "Das war kein Bild. Bitte ein Foto oder ein PNG schicken.".into();
+            } else if total > crate::intake::MAX_BYTES as u64 {
+                r.problem = "Das ist zu groß. Bitte nur ein einzelnes Bild schicken.".into();
+            } else {
+                accept = true;
+                r.state = "incoming";
+                r.id = id.to_string();
+                r.total = total;
+                r.done = 0;
+                r.problem.clear();
+            }
+        }
+        self.command(json!({"do": "answer", "id": id, "accept": accept}));
+    }
+
+    /// News about the picture on its way.
+    fn arriving(&mut self, event: &str, v: &Value) {
+        let s = |k: &str| v.get(k).and_then(Value::as_str).unwrap_or_default();
+        let Some(r) = self
+            .receive
+            .as_mut()
+            .filter(|r| r.state == "incoming" && r.id == s("id"))
+        else {
+            // Nobody is waiting for it any more.
+            if event == "stored" {
+                stored_files(v).iter().for_each(|f| discard(f));
+            }
+            return;
+        };
+        match event {
+            "answered" if s("how") != "accepted" => r.wait_again(""),
+            "incoming" => {
+                r.done = v.get("done").and_then(Value::as_u64).unwrap_or(r.done);
+                r.total = v.get("total").and_then(Value::as_u64).unwrap_or(r.total);
+            }
+            "lost" if s("reason").contains("free space") => {
+                r.wait_again("Auf der Fotobox ist zu wenig Speicherplatz frei.");
+            }
+            "lost" => r.wait_again("Die Übertragung ist abgebrochen. Bitte noch einmal senden."),
+            "stored" => {
+                let (mut pictures, other): (Vec<_>, Vec<_>) = stored_files(v)
+                    .into_iter()
+                    .partition(|f| looks_like_picture(&f.to_string_lossy()));
+                other.iter().for_each(|f| discard(f));
+                if pictures.is_empty() {
+                    r.wait_again("Dieses Bildformat kann die Fotobox nicht lesen. Bitte JPEG oder PNG schicken.");
+                    return;
+                }
+                r.file = Some(pictures.remove(0));
+                pictures.iter().for_each(|f| discard(f));
+                r.state = "received";
+                r.listening = false;
+                self.command(json!({"do": "receive", "on": false}));
+            }
+            _ => {}
+        }
+    }
+
+    /// The window for a picture from a phone is open (renewed while it is).
+    fn receive_on(&mut self, now: Instant) {
+        let until = Some(now + LOOK_LEASE);
+        if let Some(r) = self.receive.as_mut() {
+            r.until = until;
+            if r.state == "received" {
+                return;
+            }
+        } else {
+            self.receive = Some(Receive {
+                state: "waiting",
+                until,
+                ..Receive::default()
+            });
+            self.command(json!({"do": "receive", "on": true}));
+        }
+        // Searching wakes the phones nearby and finds their channel.
+        self.look_on(now);
+    }
+
+    /// The window was closed, or its picture was taken.
+    fn receive_off(&mut self, now: Instant) {
+        let Some(r) = self.receive.take() else {
+            return;
+        };
+        if let Some(f) = r.file {
+            discard(&f);
+        }
+        if r.state == "incoming" {
+            self.command(json!({"do": "cancel", "id": r.id}));
+        }
+        self.command(json!({"do": "receive", "on": false}));
+        self.look_off(now);
     }
 
     /// Start looking for devices (or keep looking). Returns whether this is a
@@ -436,6 +600,9 @@ impl Engine {
     /// too, or it would keep the next guest from sending; a photo already on its
     /// way may arrive.
     fn look_off(&mut self, now: Instant) {
+        if self.receive.is_some() {
+            return; // still searching for the phone that sends
+        }
         if self.look_until.take().is_none() {
             return;
         }
@@ -454,11 +621,25 @@ impl Engine {
     }
 
     /// Whether the radio should try the other channel: the search has been on
-    /// this one long enough and nobody at all answered.
-    fn wants_hop(&mut self, now: Instant) -> bool {
+    /// this one long enough and nobody at all answered. `heard` devices are on
+    /// this channel; one that wants to send need not answer the search.
+    fn wants_hop(&mut self, now: Instant, heard: usize) -> bool {
+        let receiving = self.receive.is_some();
+        if receiving {
+            if heard > 0 || self.receive.as_ref().is_some_and(|r| r.state != "waiting") {
+                return false;
+            }
+            // Keeps trying for as long as the window is open.
+            self.hops = 0;
+        }
+        let patience = if receiving {
+            HOP_AFTER_RECEIVING
+        } else {
+            HOP_AFTER
+        };
         let waited = self
             .hunt_since
-            .is_some_and(|t| now.duration_since(t) >= HOP_AFTER);
+            .is_some_and(|t| now.duration_since(t) >= patience);
         let alone = self.peers.is_empty()
             && self.unwilling == 0
             && !self.send.as_ref().is_some_and(|s| s.busy(now));
@@ -494,6 +675,13 @@ impl Engine {
 
     /// Stop searching once the kiosk stopped renewing (sheet closed, crash).
     fn expire_look(&mut self, now: Instant) {
+        if let Some(r) = self.receive.as_mut() {
+            if r.state == "incoming" {
+                r.until = Some(now + LOOK_LEASE);
+            } else if r.until.is_some_and(|t| now >= t) {
+                self.receive_off(now);
+            }
+        }
         let sending = self.send.as_ref().is_some_and(|s| s.busy(now));
         if sending {
             self.look_until = Some(now + LOOK_LEASE);
@@ -502,6 +690,38 @@ impl Engine {
             self.look_until = None;
             self.command(json!({"do": "look", "on": false}));
         }
+    }
+}
+
+fn looks_like_picture(name: &str) -> bool {
+    let ext = name.rsplit_once('.').map_or("", |(_, e)| e);
+    ["jpg", "jpeg", "png", "webp"]
+        .iter()
+        .any(|x| ext.eq_ignore_ascii_case(x))
+}
+
+/// The files a finished transfer left in the inbox.
+fn stored_files(v: &Value) -> Vec<PathBuf> {
+    let Some(folder) = v.get("folder").and_then(Value::as_str).map(PathBuf::from) else {
+        return Vec::new();
+    };
+    v.get("names")
+        .and_then(Value::as_array)
+        .map(|names| {
+            names
+                .iter()
+                .filter_map(Value::as_str)
+                // Plain names only: nothing outside the inbox.
+                .filter(|n| Path::new(n).file_name().is_some_and(|f| f == *n))
+                .map(|n| folder.join(n))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn discard(file: &Path) {
+    if let Err(e) = std::fs::remove_file(file) {
+        tracing::info!("AirDrop: {} bleibt liegen: {e}", file.display());
     }
 }
 
@@ -711,10 +931,16 @@ struct Child {
 fn spawn(path: &Path, data_dir: &Path, name: &str) -> std::io::Result<Child> {
     let dir = data_dir.join("airdrop");
     let keys = dir.join("keys");
-    // Send-only: nothing ever arrives, but the engine wants a folder.
+    // Only for the picture a phone sends while the admin waits for it.
     let inbox = dir.join("inbox");
     std::fs::create_dir_all(&keys)?;
     std::fs::create_dir_all(&inbox)?;
+    // Left over from an interrupted transfer.
+    for f in std::fs::read_dir(&inbox)?.flatten() {
+        if f.path().is_file() {
+            discard(&f.path());
+        }
+    }
     let mut process = tokio::process::Command::new(path)
         .arg("--send-only")
         .args(["--name", name, "--model", MODEL, "--iface", "awdl0"])
@@ -849,7 +1075,11 @@ pub async fn supervise(st: AppState) {
 async fn follow_channel(good: &mut String) {
     let (searching, found) = {
         let e = engine();
-        (e.look_until.is_some() && e.link, !e.peers.is_empty())
+        let sender = e.receive.as_ref().is_some_and(|r| r.state != "waiting");
+        (
+            e.look_until.is_some() && e.link,
+            sender || !e.peers.is_empty(),
+        )
     };
     if !searching {
         return;
@@ -857,8 +1087,10 @@ async fn follow_channel(good: &mut String) {
     let Some(radio) = radio_status().await.filter(|r| r.state == "active") else {
         return;
     };
+    let mut heard = 0;
     if let Some(Value::Array(peers)) = radio_api("/peers").await {
-        engine().heard(&radio.channel, peers.len());
+        heard = peers.len();
+        engine().heard(&radio.channel, heard);
     }
     if found {
         if *good != radio.channel && matches!(radio.channel.as_str(), "44" | "149") {
@@ -869,7 +1101,7 @@ async fn follow_channel(good: &mut String) {
         }
         return;
     }
-    if engine().wants_hop(Instant::now()) {
+    if engine().wants_hop(Instant::now(), heard) {
         tracing::info!(
             "AirDrop: niemand auf Kanal {} – anderer Kanal",
             radio.channel
@@ -960,6 +1192,7 @@ pub struct AirdropStatus {
     unwilling: u64,
     peers: Vec<Peer>,
     send: Option<Sending>,
+    receive: Option<Receive>,
 }
 
 /// State of AirDrop for the kiosk (on the box) and the admin page.
@@ -1017,6 +1250,7 @@ pub async fn status(_who: LocalOrAdmin, State(st): State<AppState>) -> Result<Re
         unwilling: if ready { e.unwilling } else { 0 },
         peers: if ready { e.peers.clone() } else { Vec::new() },
         send: e.send.clone(),
+        receive: e.receive.clone(),
     };
     drop(e);
     Ok(([(header::CACHE_CONTROL, "no-store")], Json(body)).into_response())
@@ -1110,6 +1344,80 @@ pub async fn cancel(_who: LocalOrAdmin) -> Json<Value> {
         e.command(json!({"do": "cancel", "id": s.id}));
     }
     Json(json!({ "ok": true }))
+}
+
+// ---- A picture from a phone ------------------------------------------------------
+
+/// `POST /api/airdrop/receive`: the window for a picture from a phone opens
+/// (and renews this while open) or closes; closing drops what arrived.
+pub async fn receive(
+    _admin: AdminAuth,
+    State(st): State<AppState>,
+    Json(req): Json<LookReq>,
+) -> Result<Json<Value>, ApiError> {
+    if req.on && !load(&st).await?.enabled {
+        return Err(ApiError::new(StatusCode::CONFLICT, "AirDrop ist aus."));
+    }
+    let now = Instant::now();
+    if req.on {
+        engine().receive_on(now);
+    } else {
+        engine().receive_off(now);
+    }
+    Ok(Json(json!({ "ok": true })))
+}
+
+/// The picture that arrived, still waiting for the admin's answer.
+async fn received() -> Result<Vec<u8>, ApiError> {
+    let file = engine().receive.as_ref().and_then(|r| r.file.clone());
+    let nothing = || ApiError::new(StatusCode::NOT_FOUND, "Es ist kein Bild angekommen.");
+    let file = file.ok_or_else(nothing)?;
+    let size = tokio::fs::symlink_metadata(&file)
+        .await
+        .ok()
+        .filter(|m| m.is_file())
+        .ok_or_else(nothing)?
+        .len();
+    if size > crate::intake::MAX_BYTES as u64 {
+        return Err(ApiError::new(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "Dieses Bild ist zu groß (höchstens 40 MB).",
+        ));
+    }
+    Ok(tokio::fs::read(&file).await?)
+}
+
+/// `GET /api/airdrop/receive/image`: a small version to look at first.
+pub async fn received_image(_admin: AdminAuth) -> Result<Response, ApiError> {
+    let raw = received().await?;
+    let (kind, bytes) = tokio::task::spawn_blocking(move || crate::media::small(&raw))
+        .await
+        .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))??;
+    Ok((
+        [
+            (header::CONTENT_TYPE, kind),
+            (header::CACHE_CONTROL, "no-store"),
+        ],
+        bytes,
+    )
+        .into_response())
+}
+
+#[derive(Deserialize)]
+pub struct TakeReq {
+    target: crate::intake::Target,
+}
+
+/// `POST /api/airdrop/receive/take`: use the picture in the design.
+pub async fn take_received(
+    _admin: AdminAuth,
+    State(st): State<AppState>,
+    Json(req): Json<TakeReq>,
+) -> Result<Json<Value>, ApiError> {
+    let raw = received().await?;
+    crate::intake::apply(&st, req.target, "Per AirDrop", raw).await?;
+    engine().receive_off(Instant::now());
+    Ok(Json(json!({ "ok": true })))
 }
 
 /// The photo on disk, only if it really lies inside the photo folder.
@@ -1226,9 +1534,9 @@ mod tests {
         assert!(e.look_on(start));
         e.event(gen, &looking);
         let later = Instant::now() + HOP_AFTER;
-        assert!(!e.wants_hop(start), "first give this channel its time");
-        assert!(e.wants_hop(later));
-        assert!(e.hopping(later) && !e.wants_hop(later), "one at a time");
+        assert!(!e.wants_hop(start, 0), "first give this channel its time");
+        assert!(e.wants_hop(later, 0));
+        assert!(e.hopping(later) && !e.wants_hop(later, 0), "one at a time");
 
         // The radio comes back on the other channel: the clock starts anew.
         e.event(gen, &json!({"event": "link", "up": false}));
@@ -1236,25 +1544,25 @@ mod tests {
         assert!(e.hopping(later), "the kiosk still sees a running search");
         e.event(gen, &json!({"event": "link", "up": true}));
         e.event(gen, &looking);
-        assert!(!e.hopping(later) && !e.wants_hop(Instant::now()));
+        assert!(!e.hopping(later) && !e.wants_hop(Instant::now(), 0));
 
         // Somebody is here, even if only for contacts: stay.
         let later = Instant::now() + HOP_AFTER;
         e.event(gen, &json!({"event": "unwilling", "count": 1}));
-        assert!(!e.wants_hop(later));
+        assert!(!e.wants_hop(later, 0));
         e.event(gen, &json!({"event": "unwilling", "count": 0}));
         e.event(
             gen,
             &json!({"event": "peer", "id": "a", "name": "A", "model": "iPhone15,2"}),
         );
-        assert!(!e.wants_hop(later));
+        assert!(!e.wants_hop(later, 0));
         e.event(gen, &json!({"event": "peer_gone", "id": "a"}));
-        assert!(e.wants_hop(later));
+        assert!(e.wants_hop(later, 0));
 
         // Not forever: the radio settles after a few changes.
         for _ in 0..10 {
             e.event(gen, &looking);
-            e.wants_hop(Instant::now() + HOP_AFTER);
+            e.wants_hop(Instant::now() + HOP_AFTER, 0);
         }
         assert_eq!(e.hops, MAX_HOPS);
 
@@ -1303,6 +1611,87 @@ mod tests {
         let s = e.send.as_mut().unwrap();
         s.state = "asking".into();
         assert!(s.busy(now) && !s.busy(now + ASK_STALE));
+    }
+
+    #[test]
+    fn a_picture_comes_in_only_while_the_window_is_open() {
+        let dir = std::env::temp_dir().join(format!("snap-inbox-{}", snap_core::ids::new_token()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut e = fresh();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let gen = e.started(tx);
+        let mut said = move || {
+            let mut v = Vec::new();
+            while let Ok(l) = rx.try_recv() {
+                v.push(serde_json::from_str::<Value>(&l).unwrap());
+            }
+            v
+        };
+        let ask = |id: &str, name: &str, total: u64| json!({"event": "asked", "id": id, "sender": "Annas iPhone", "total": total, "files": [{"name": name, "size": total, "type": "public.data"}]});
+        let state = |e: &Engine| e.receive.as_ref().map(|r| r.state);
+
+        // Closed: refused.
+        e.event(gen, &ask("r1", "a.png", 10));
+        assert_eq!(
+            said(),
+            [json!({"do": "answer", "id": "r1", "accept": false})]
+        );
+
+        let now = Instant::now();
+        e.receive_on(now);
+        assert!(said().contains(&json!({"do": "receive", "on": true})));
+        e.event(gen, &json!({"event": "receiving", "on": true}));
+        assert!(e.receive.as_ref().unwrap().listening);
+        // No picture, or far too much.
+        e.event(gen, &ask("r2", "film.mov", 10));
+        e.event(gen, &ask("r3", "a.png", u64::MAX));
+        assert!(said().iter().all(|c| c["accept"] == false));
+        assert!(!e.receive.as_ref().unwrap().problem.is_empty());
+
+        // A picture is taken; a second phone has to wait.
+        e.event(gen, &ask("r4", "Logo.PNG", 10));
+        e.event(gen, &ask("r5", "b.jpg", 10));
+        let answers: Vec<_> = said().iter().map(|c| c["accept"].clone()).collect();
+        assert_eq!(answers, [true, false]);
+        // Broken off: ready for another try.
+        e.event(gen, &json!({"event": "lost", "id": "r4", "reason": "x"}));
+        assert_eq!(state(&e), Some("waiting"));
+        e.event(gen, &ask("r6", "Logo.PNG", 10));
+        for f in ["Logo.PNG", "Logo.mov"] {
+            std::fs::write(dir.join(f), b"x").unwrap();
+        }
+        said();
+        e.event(
+            gen,
+            &json!({"event": "stored", "id": "r6", "folder": dir, "names": ["Logo.mov", "Logo.PNG", "../x.png"]}),
+        );
+        assert_eq!(state(&e), Some("received"));
+        assert_eq!(said(), [json!({"do": "receive", "on": false})]);
+        assert!(!dir.join("Logo.mov").exists());
+        // Renewing keeps the picture, closing the window drops it.
+        e.receive_on(now);
+        assert_eq!(state(&e), Some("received"));
+        e.expire_look(now + LOOK_LEASE);
+        assert_eq!(state(&e), None);
+        assert!(!dir.join("Logo.PNG").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn waiting_for_a_sender_stays_where_devices_are_heard() {
+        let mut e = fresh();
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let gen = e.started(tx);
+        e.event(gen, &json!({"event": "link", "up": true}));
+        e.receive_on(Instant::now());
+        e.event(
+            gen,
+            &json!({"event": "looking", "on": true, "beacon": true}),
+        );
+        let later = Instant::now() + HOP_AFTER_RECEIVING;
+        assert!(!e.wants_hop(Instant::now() + HOP_AFTER, 0), "more patience");
+        assert!(!e.wants_hop(later, 1));
+        assert!(e.wants_hop(later, 0));
     }
 
     #[test]

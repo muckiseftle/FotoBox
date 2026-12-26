@@ -16,7 +16,7 @@ use std::io::BufRead;
 use std::net::Ipv6Addr;
 use std::path::PathBuf;
 use std::process::ExitCode;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, watch};
@@ -37,7 +37,8 @@ struct Args {
     loopback: bool,
     peers: HashMap<String, (Ipv6Addr, u16)>,
     trace: bool,
-    /// Only send: no receiver listens, nothing is announced, nothing comes in.
+    /// Only send: no receiver listens, nothing is announced, nothing comes in
+    /// until the driving program says {"do":"receive","on":true}.
     send_only: bool,
 }
 
@@ -361,6 +362,10 @@ async fn run_async(raw_args: Vec<String>) -> ExitCode {
     let scope_cell = Arc::new(Mutex::new(Option::<u32>::None));
     let (stop_tx, mut stop_rx) = watch::channel(false);
 
+    // Switched at run time with {"do":"receive","on":…}.
+    let may_receive = Arc::new(AtomicBool::new(!args.send_only));
+    let receive_changed = Arc::new(tokio::sync::Notify::new());
+
     let link_task = {
         let events = events.clone();
         let receiving = receiving.clone();
@@ -368,7 +373,8 @@ async fn run_async(raw_args: Vec<String>) -> ExitCode {
         let scope_cell = scope_cell.clone();
         let iface = args.iface.clone();
         let loopback = args.loopback;
-        let send_only = args.send_only;
+        let may_receive = may_receive.clone();
+        let receive_changed = receive_changed.clone();
         tokio::spawn(async move {
             let subscription = (!loopback).then(netif::subscribe).flatten();
             let mut last_tick = std::time::SystemTime::now();
@@ -407,9 +413,14 @@ async fn run_async(raw_args: Vec<String>) -> ExitCode {
                     next_bind = Instant::now();
                     events.say("link", json!({"up": found.is_some()}));
                 }
+                let wanted = may_receive.load(Ordering::Acquire);
+                if !wanted && receiving.lock().await.active() {
+                    receiving.lock().await.stop(None).await;
+                    next_bind = Instant::now();
+                }
                 if let Some((idx, addr)) = found {
                     let is_active = receiving.lock().await.active();
-                    if !send_only && !is_active && Instant::now() >= next_bind {
+                    if wanted && !is_active && Instant::now() >= next_bind {
                         next_bind = Instant::now() + BIND_RETRY;
                         receiving.lock().await.start(idx, addr);
                     }
@@ -419,6 +430,7 @@ async fn run_async(raw_args: Vec<String>) -> ExitCode {
                 } else { LINK_POLL };
                 tokio::select! {
                     _ = tokio::time::sleep(poll) => {}
+                    _ = receive_changed.notified() => {}
                     _ = netif::changed(), if subscription.is_some() => {
                         tokio::time::sleep(Duration::from_millis(75)).await;
                     }
@@ -471,6 +483,11 @@ async fn run_async(raw_args: Vec<String>) -> ExitCode {
             "look" => {
                 let on = cmd.get("on").and_then(|v| v.as_bool()).unwrap_or(false);
                 looking.lock().await.look(on).await;
+            }
+            "receive" => {
+                let on = cmd.get("on").and_then(|v| v.as_bool()).unwrap_or(false);
+                may_receive.store(on, Ordering::Release);
+                receive_changed.notify_one();
             }
             "send" => {
                 let id = cmd

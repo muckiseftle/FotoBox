@@ -15,7 +15,7 @@ let count = 0;
 
 export function openSheet(
   host: HTMLElement,
-  opts: { title: string; icon: IconName; idle: number; onClose: () => void },
+  opts: { title: string; icon: IconName; idle: number; wide?: boolean; onClose: () => void },
   ...content: (Node | string)[]
 ): Sheet {
   const id = `sheet-${++count}`;
@@ -80,7 +80,7 @@ export function openSheet(
     },
     h(
       'div',
-      { class: 'w-full max-w-lg space-y-5 rounded-[1.25rem] bg-bg text-ink p-6 shadow-2xl animate-dialog-in' },
+      { class: `w-full ${opts.wide ? 'max-w-3xl self-start sm:mt-[5dvh]' : 'max-w-lg'} space-y-5 rounded-[1.25rem] bg-bg text-ink p-6 shadow-2xl animate-dialog-in` },
       h(
         'div',
         { class: 'flex items-start justify-between gap-3' },

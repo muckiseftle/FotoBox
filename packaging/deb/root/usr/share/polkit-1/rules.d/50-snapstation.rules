@@ -1,6 +1,6 @@
 // SnapStation: der Dienstbenutzer „snapstation“ darf ohne Rückfrage
 //  - WLAN steuern (Admin → Netzwerk: suchen, verbinden, trennen),
-//  - USB-Datenträger einhängen und auswerfen (Admin → Events) und
+//  - USB-Datenträger einhängen und auswerfen (Admin → Events und Bilder fürs Design) und
 //  - die Box neu starten und ausschalten (Admin → System).
 // Alles andere bleibt bei den Voreinstellungen von polkit.
 polkit.addRule(function (action, subject) {
@@ -14,6 +14,8 @@ polkit.addRule(function (action, subject) {
         "org.freedesktop.NetworkManager.settings.modify.system",
         "org.freedesktop.NetworkManager.settings.modify.own",
         "org.freedesktop.udisks2.filesystem-mount",
+        // Platten an Thunderbolt/USB4 gelten bei udisks als fest eingebaut.
+        "org.freedesktop.udisks2.filesystem-mount-system",
         "org.freedesktop.udisks2.filesystem-mount-other-seat",
         "org.freedesktop.udisks2.filesystem-unmount-others",
         "org.freedesktop.udisks2.eject-media",

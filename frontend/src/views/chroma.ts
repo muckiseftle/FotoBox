@@ -1,3 +1,4 @@
+import { imagePicker } from '../image-sheet';
 import { api, type ChromaKey, type Region } from '../api';
 import { section, toggle } from '../form';
 import { onLeave } from '../lifecycle';
@@ -234,19 +235,19 @@ export async function renderChroma(app: HTMLElement): Promise<void> {
 
   // ---- Backgrounds ----
   const bgGrid = h('div', { class: 'grid grid-cols-2 sm:grid-cols-4 gap-3' });
-  const fileInput = h('input', { type: 'file', accept: 'image/*', class: 'hidden' }) as HTMLInputElement;
-  fileInput.addEventListener('change', async () => {
-    const file = fileInput.files?.[0];
-    if (!file) return;
-    try {
+  const picker = imagePicker({
+    target: 'background',
+    title: 'Neuer Hintergrund',
+    upload: async (file) => {
       const { ulid } = await api.uploadBackground(file.name, file);
       await api.selectBackground(ulid);
       await loadBackgrounds();
       void refreshPreview();
-    } catch (e) {
-      toast(e instanceof Error ? e.message : 'Hochladen hat nicht geklappt.', 'error');
-    }
-    fileInput.value = '';
+    },
+    arrived: async () => {
+      await loadBackgrounds();
+      void refreshPreview();
+    },
   });
 
   const loadBackgrounds = async () => {
@@ -299,7 +300,7 @@ export async function renderChroma(app: HTMLElement): Promise<void> {
           class:
             'aspect-[3/2] rounded-xl border-2 border-dashed border-slate-500 text-slate-300 hover:border-slate-300 ' +
             'grid place-content-center justify-items-center gap-1 font-medium',
-          onclick: () => fileInput.click(),
+          onclick: picker.open,
         },
         icon('plus', 24),
         'Bild hochladen',
@@ -312,7 +313,7 @@ export async function renderChroma(app: HTMLElement): Promise<void> {
   const details = h(
     'div',
     { class: 'space-y-5' },
-    section('Neuer Hintergrund', '', bgGrid, fileInput),
+    section('Neuer Hintergrund', '', bgGrid, picker.input),
     section(
       'Wand oder Tuch erkennen',
       'Ziehe im Live-Bild ein Rechteck über den leeren Hintergrund. Am besten steht gerade niemand davor.',

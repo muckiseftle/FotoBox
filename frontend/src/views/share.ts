@@ -15,6 +15,7 @@ const NO_AIRDROP: AirdropStatus = {
   unwilling: 0,
   peers: [],
   send: null,
+  receive: null,
 };
 
 type Mode = 'off' | 'wifi' | 'airdrop' | 'both';

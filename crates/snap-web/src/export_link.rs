@@ -160,7 +160,7 @@ pub async fn page(
     Ok((headers, Html(html)).into_response())
 }
 
-fn render_closed(head: &str, en: bool) -> String {
+pub(crate) fn render_closed(head: &str, en: bool) -> String {
     let (lang, title, text) = if en {
         (
             "en",
