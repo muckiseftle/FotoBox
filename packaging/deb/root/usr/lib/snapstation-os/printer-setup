@@ -71,8 +71,12 @@ make_default() {
     lpstat -d 2>/dev/null | grep -q 'destination: ' || lpadmin -d "$1"
 }
 
-# Angehaltene Drucker (Papierstau, zwischendurch aus) wieder freigeben.
+# Angehaltene Drucker (Papierstau, zwischendurch aus) wieder freigeben. Was noch
+# wartet, ist von früher und fliegt vorher raus: Sonst käme erst das alte Foto
+# noch einmal. Aus demselben Grund wiederholt CUPS gescheiterte Aufträge nicht.
 resume() {
+    lpadmin -p "$1" -o printer-error-policy=abort-job 2>/dev/null
+    lpstat -p "$1" 2>/dev/null | grep -q 'now printing' || cancel -a "$1" 2>/dev/null
     cupsenable "$1" 2>/dev/null
     cupsaccept "$1" 2>/dev/null
 }
@@ -141,7 +145,7 @@ while IFS=$'\t' read -r uri model; do
     # umgestellt statt verdoppelt.
     name=$(queue_name "$model")
     echo "Richte $model ein: $uri ($driver)"
-    if ! error=$(lpadmin -p "$name" -E -v "$uri" -m "$driver" -D "$model" -o printer-error-policy=retry-job 2>&1); then
+    if ! error=$(lpadmin -p "$name" -E -v "$uri" -m "$driver" -D "$model" -o printer-error-policy=abort-job 2>&1); then
         problem="$model ließ sich nicht einrichten: $(tail -n1 <<<"$error")"
         continue
     fi
@@ -171,7 +175,7 @@ while IFS='|' read -r service model; do
     ! cut -f2 <<<"$found" | grep -q -F -x -- "$model" || continue
     name=$(queue_name "$model WLAN")
     echo "Richte $model im WLAN ein: $uri"
-    lpadmin -p "$name" -E -v "$uri" -m everywhere -D "$model (WLAN)" -o printer-error-policy=retry-job 2>/dev/null || continue
+    lpadmin -p "$name" -E -v "$uri" -m everywhere -D "$model (WLAN)" -o printer-error-policy=abort-job 2>/dev/null || continue
     photo_settings "$name"
     make_default "$name"
 done < <(ippfind -T 4 _ipp._tcp --exec echo '{service_name}|{txt_ty}' \; 2>/dev/null | sort -u)

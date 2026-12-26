@@ -115,6 +115,8 @@ pub fn router(state: AppState) -> Router {
         .route("/printers/search", post(print::search))
         .route("/print", post(print::print_photo))
         .route("/print/jobs", get(print::jobs))
+        .route("/print/jobs/{id}", get(print::job))
+        .route("/print/clear", post(print::clear))
         .route("/print/proof", get(print::proof_fields).post(print::proof))
         .route(
             "/backgrounds",
@@ -256,6 +258,7 @@ pub async fn serve(
     if let Err(e) = events::active(&state).await {
         tracing::warn!("could not prepare the active event: {}", e.message);
     }
+    print::start_over(&state).await;
     // Background retry of any queued e-mails.
     tokio::spawn(share::process_queue(state.clone()));
     // AirDrop engine (only on SnapStation-OS with the snapstation-airdrop package).

@@ -1,3 +1,4 @@
+import { followPrint } from '../print-status';
 import { api, linkHost, onBoothDevice, setPublicHost, type HotspotInfo, type Photo } from '../api';
 import { t } from '../i18n';
 import { onLeave } from '../lifecycle';
@@ -194,8 +195,7 @@ export async function renderGallery(app: HTMLElement): Promise<void> {
             print.disabled = true;
             status.show(t('printSending'));
             try {
-              await api.print(photo.token);
-              status.show(t('printing'), 'success');
+              await followPrint(await api.print(photo.token), status);
             } catch (e) {
               status.show(e instanceof Error ? e.message : t('printError'), 'error');
             } finally {

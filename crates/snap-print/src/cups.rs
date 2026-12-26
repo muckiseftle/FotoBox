@@ -56,6 +56,24 @@ pub fn map_reason(reason: &str) -> Option<String> {
     Some(msg.to_string())
 }
 
+/// The words of the Gutenprint drivers for dye-sublimation printers, as CUPS
+/// passes them on: "Printer error: No Paper (03)".
+fn driver_reason(line: &str) -> Option<String> {
+    let words = line.trim().strip_prefix("Printer error: ")?;
+    let words = words.split(" (").next().unwrap_or(words).trim();
+    Some(match words {
+        "No Paper" => "kein Papier".into(),
+        "Paper Feed" => "Papier wird nicht eingezogen".into(),
+        "Incorrect Paper loaded" | "Incorrect media for job" => {
+            "Papier und Farbkassette passen nicht zusammen".into()
+        }
+        "Ink Cassette Empty" | "No Ink" => "Farbkassette leer oder nicht eingesetzt".into(),
+        "No Paper and Ink" => "Papier und Farbkassette fehlen".into(),
+        "Paper jam" | "Paper Jam" => "Papierstau".into(),
+        other => format!("Drucker meldet: {other}"),
+    })
+}
+
 /// Parse `lpstat -l -p` output into printer infos. The long form adds an
 /// "Alerts:" line with the reasons the printer reports.
 pub fn parse_printers(stdout: &str, default: Option<&str>) -> Vec<PrinterInfo> {
@@ -68,6 +86,12 @@ pub fn parse_printers(stdout: &str, default: Option<&str>) -> Vec<PrinterInfo> {
             continue;
         }
         let Some(rest) = line.strip_prefix("printer ") else {
+            // The line below a stopped printer says why.
+            if let (Some(p), Some(reason)) = (printers.last_mut(), driver_reason(line)) {
+                if p.state == PrinterState::Stopped {
+                    p.message = reason;
+                }
+            }
             continue;
         };
         let mut parts = rest.splitn(2, ' ');
@@ -237,6 +261,28 @@ pub async fn submit(
         .ok_or_else(|| PrintError::Failed("Auftrags-ID nicht erkannt".to_string()))
 }
 
+/// Everything that waits or prints, in this order.
+pub async fn waiting(printer: &str) -> Result<Vec<String>, PrintError> {
+    let stdout = lpstat(&["-o", printer]).await?;
+    Ok(parse_jobs(&stdout))
+}
+
+fn parse_jobs(stdout: &str) -> Vec<String> {
+    stdout
+        .lines()
+        .filter(|l| !l.starts_with(char::is_whitespace))
+        .filter_map(|l| l.split_whitespace().next())
+        .map(String::from)
+        .collect()
+}
+
+/// Take back a job of our own. Those of others stay, that needs root.
+pub async fn cancel(job_id: &str) {
+    if let Err(e) = tool("cancel").arg(job_id).output().await {
+        tracing::warn!("print: cancel {job_id}: {e}");
+    }
+}
+
 pub async fn job_status(_printer: &str, job_id: &str) -> Result<JobState, PrintError> {
     // Active jobs appear in `lpstat -o`; absence means it completed.
     let stdout = lpstat(&["-o"]).await?;
@@ -308,6 +354,19 @@ mod tests {
         assert_eq!(p[0].message, "kein Papier");
         assert_eq!(p[1].message, "bereit");
         assert_eq!(p[2].message, "Drucker pausiert");
+    }
+
+    #[test]
+    fn a_stopped_photo_printer_says_why() {
+        let out = "printer Canon_SELPHY_CP1300 disabled since Sat Dec 26 19:36:14 2026 -\n\
+                   \tPrinter error: No Paper (03)\n\
+                   \tDescription: Canon SELPHY CP1300\n\
+                   \tAlerts: paused\n";
+        let p = parse_printers(out, None);
+        assert_eq!(p[0].state, PrinterState::Stopped);
+        assert_eq!(p[0].message, "kein Papier");
+        let jobs = "S-4  root  1024   Sat Dec 26 19:35:38 2026\nS-5  root  1024   Sat\n";
+        assert_eq!(parse_jobs(jobs), ["S-4", "S-5"]);
     }
 
     #[test]

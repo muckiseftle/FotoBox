@@ -2,13 +2,13 @@ import { api, type PrinterInfo, type PrintJobView } from '../api';
 import { linkRow, optStepper, optToggle, rows, section } from '../form';
 import { every } from '../lifecycle';
 import { options } from '../options';
-import { h, clear, cls, adminPage, icon } from '../ui';
+import { h, clear, cls, adminPage, busy, icon, label, toast } from '../ui';
 
 const JOB: Record<string, [string, string]> = {
   done: ['Gedruckt', 'text-emerald-400'],
   error: ['Fehler', 'text-red-400'],
   printing: ['Druckt', 'text-amber-300'],
-  pending: ['Wartet', 'text-slate-300'],
+  queued: ['Wartet', 'text-slate-300'],
 };
 
 function jobRow(j: PrintJobView): HTMLElement {
@@ -43,6 +43,19 @@ export async function renderPrint(app: HTMLElement): Promise<void> {
   const printer = h('div', {}, rows(linkRow('Drucker', '…', '#/devices', 'Gilt für alle Events.')));
   const jobs = h('div', { class: 'divide-y divide-slate-700/70 -my-3' }, h('p', { class: 'py-3 ' + cls.muted }, 'Wird geladen …'));
 
+  const empty = h('button', { type: 'button', class: cls.ghost }, ...label('Warteschlange leeren', 'trash')) as HTMLButtonElement;
+  empty.addEventListener('click', () =>
+    void busy(empty, async () => {
+      try {
+        await api.clearPrints();
+        await load();
+        toast('Es wartet kein Auftrag mehr');
+      } catch (e) {
+        toast(e instanceof Error ? e.message : String(e), 'error');
+      }
+    }),
+  );
+
   app.append(
     adminPage(
       'print',
@@ -72,7 +85,7 @@ export async function renderPrint(app: HTMLElement): Promise<void> {
         ),
       ),
       section('Drucker', '', printer),
-      section('Letzte Aufträge', '', jobs),
+      section('Letzte Aufträge', '', jobs, h('div', { class: 'mt-6' }, empty)),
     ),
   );
 

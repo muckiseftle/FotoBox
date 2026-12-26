@@ -1,0 +1,9 @@
+[Unit]
+Description=SnapStation: Warteschlange des Druckers leeren
+After=cups.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/snapstation-os/printer-clear
+TimeoutStartSec=30

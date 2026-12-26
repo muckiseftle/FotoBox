@@ -119,6 +119,10 @@ deshalb sperrt das Paket sie dort (`/usr/share/ipp-usb/quirks/snapstation.conf`)
 Der randlose Druck schneidet rundum etwa 3 % ab. Die Rahmen der Fotobox halten so viel Abstand, bei eigenen
 Rahmen gehören Texte mindestens 5 % vom Rand weg.
 
+**Störungen:** Fehlt Papier oder Farbe, sagt die Fotobox das am Bildschirm und wirft die wartenden Aufträge weg. Nach dem
+Beheben einfach wieder auf **Drucken** tippen. Ein Foto wird nie von selbst ein zweites Mal gedruckt, und ein neues wartet nie
+hinter einem hängengebliebenen alten. Von Hand geht das unter **Drucken → Warteschlange leeren**.
+
 Bürodrucker im Netzwerk werden angezeigt, aber nur benutzt, wenn sie ausdrücklich ausgewählt sind.
 
 ## Fehlersuche auf der Box

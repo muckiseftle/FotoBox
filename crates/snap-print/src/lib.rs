@@ -157,6 +157,21 @@ impl PrintService {
         }
     }
 
+    /// The jobs that wait or print, in this order.
+    pub async fn waiting(&self, printer: &str) -> Result<Vec<String>, PrintError> {
+        match self {
+            PrintService::Cups => cups::waiting(printer).await,
+            PrintService::Windows | PrintService::Mock(_) => Ok(Vec::new()),
+        }
+    }
+
+    /// Take back a job handed in by [`Self::submit`].
+    pub async fn cancel(&self, job_id: &str) {
+        if let PrintService::Cups = self {
+            cups::cancel(job_id).await;
+        }
+    }
+
     pub async fn job_status(&self, printer: &str, job_id: &str) -> Result<JobState, PrintError> {
         match self {
             PrintService::Cups => cups::job_status(printer, job_id).await,

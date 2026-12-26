@@ -1,0 +1,13 @@
+#!/bin/bash
+# Leert die Warteschlange eines Druckers und gibt ihn wieder frei. Die App legt
+# dafür den Namen in printer-clear ab (snapstation-printer-clear.path).
+set -u
+export LC_ALL=C
+request=${SNAP_STATE_DIR:-/var/lib/snapstation}/printer-clear
+name=$(head -c 200 "$request" 2>/dev/null | tr -cd 'A-Za-z0-9._-')
+rm -f "$request"
+case $name in '' | -*) exit 0 ;; esac
+cancel -a "$name"
+cupsenable "$name"
+cupsaccept "$name"
+exit 0

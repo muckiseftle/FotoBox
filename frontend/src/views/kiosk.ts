@@ -1,3 +1,4 @@
+import { followPrint } from '../print-status';
 import {
   api,
   COLLAGE_SHOTS,
@@ -495,7 +496,7 @@ export function renderKiosk(app: HTMLElement): void {
       status.show(t('printSending'));
       try {
         const r = await api.print(photo.token, o.print_max_copies > 1 ? copies : undefined);
-        status.show(r.status === 'done' ? t('printed') : t('printing'), 'success');
+        await followPrint(r, status);
       } catch (e) {
         status.show(e instanceof Error ? e.message : t('printError'), 'error');
       } finally {

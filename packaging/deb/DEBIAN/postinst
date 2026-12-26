@@ -6,12 +6,13 @@ if [ "$1" = configure ]; then
     # In einem chroot (Image-Bau) nur aktivieren, nicht starten.
     systemctl enable snapstation.service snapstation-update.path snapstation-update.timer \
         snapstation-hotspot.path snapstation-hotspot.service \
-        snapstation-printer-setup.path snapstation-printer-setup.service >/dev/null 2>&1 || true
+        snapstation-printer-setup.path snapstation-printer-setup.service \
+        snapstation-printer-clear.path >/dev/null 2>&1 || true
     if [ -d /run/systemd/system ]; then
         systemctl daemon-reload || true
         systemctl restart snapstation.service || true
         systemctl start snapstation-update.path snapstation-update.timer snapstation-hotspot.path \
-            snapstation-printer-setup.path || true
+            snapstation-printer-setup.path snapstation-printer-clear.path || true
         # Neue udev-Regel und Sperrliste für ipp-usb gelten sofort; danach
         # Drucker einrichten, die schon angeschlossen sind.
         udevadm control --reload >/dev/null 2>&1 || true

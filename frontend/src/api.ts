@@ -615,6 +615,9 @@ export const api = {
   proofFields: () => request<{ fields: ProofField[] }>('/api/print/proof'),
   /** Print the event's latest photo in all these versions on one sheet. */
   printProof: () => request<{ ok: boolean; printer: string }>('/api/print/proof', { method: 'POST' }),
+  printJob: (id: number) => request<{ status: string; message: string | null }>(`/api/print/jobs/${id}`),
+  /** Throw away everything that waits. */
+  clearPrints: () => request<{ ok: boolean }>('/api/print/clear', { method: 'POST' }),
   printJobs: () => request<{ jobs: PrintJobView[] }>('/api/print/jobs'),
 
   // Sharing

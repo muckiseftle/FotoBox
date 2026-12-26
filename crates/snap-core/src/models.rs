@@ -343,6 +343,53 @@ pub mod print_jobs {
         Ok(())
     }
 
+    /// Set the outcome of a job that has none yet.
+    pub async fn finish(db: &Db, id: i64, status: &str, message: Option<&str>) -> Result<()> {
+        sqlx::query(
+            "UPDATE print_jobs SET status = ?, message = ?
+             WHERE id = ? AND status IN ('queued', 'printing')",
+        )
+        .bind(status)
+        .bind(message)
+        .bind(id)
+        .execute(db)
+        .await?;
+        Ok(())
+    }
+
+    /// None of the open jobs will be printed any more. Returns their references.
+    pub async fn give_up(db: &Db, message: &str) -> Result<Vec<String>> {
+        let rows: Vec<(Option<String>,)> = sqlx::query_as(
+            "UPDATE print_jobs SET status = 'error', message = ?
+             WHERE status IN ('queued', 'printing') RETURNING job_ref",
+        )
+        .bind(message)
+        .fetch_all(db)
+        .await?;
+        Ok(rows.into_iter().filter_map(|(r,)| r).collect())
+    }
+
+    /// Status and message of one job.
+    pub async fn outcome(db: &Db, id: i64) -> Result<(String, Option<String>)> {
+        let row = sqlx::query_as("SELECT status, message FROM print_jobs WHERE id = ?")
+            .bind(id)
+            .fetch_optional(db)
+            .await?;
+        row.ok_or(crate::Error::NotFound)
+    }
+
+    /// Whether this photo waits or prints right now.
+    pub async fn is_open(db: &Db, photo_id: i64) -> Result<bool> {
+        let (n,): (i64,) = sqlx::query_as(
+            "SELECT COUNT(*) FROM print_jobs
+             WHERE photo_id = ? AND status IN ('queued', 'printing')",
+        )
+        .bind(photo_id)
+        .fetch_one(db)
+        .await?;
+        Ok(n > 0)
+    }
+
     /// Number of non-errored prints already made for a photo (for print limits).
     pub async fn count_for_photo(db: &Db, photo_id: i64) -> Result<i64> {
         let (n,): (i64,) = sqlx::query_as(

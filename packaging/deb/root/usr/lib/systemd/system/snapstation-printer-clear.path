@@ -1,0 +1,8 @@
+[Unit]
+Description=SnapStation: Warteschlange leeren aus der Weboberfläche
+
+[Path]
+PathExists=/var/lib/snapstation/printer-clear
+
+[Install]
+WantedBy=multi-user.target

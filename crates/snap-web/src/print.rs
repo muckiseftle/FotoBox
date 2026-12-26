@@ -12,12 +12,20 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use snap_core::models::{print_jobs, Photo};
 use snap_core::settings::keys;
-use snap_print::{JobState, PrintError, PrintOptions, PrinterInfo};
+use snap_print::{JobState, PrintError, PrintOptions, PrinterInfo, PrinterState};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Longest wait for the system's printer search.
 const SEARCH_SECONDS: u32 = 45;
+/// Longest wait until a cleared queue is free.
+const CLEAR_SECONDS: u32 = 8;
+/// So long a single print may take; a SELPHY needs about one minute.
+const PATIENCE_SECONDS: u64 = 240;
+
+/// Clearing the queue and handing in a photo never overlap: a new job must not
+/// vanish together with the old ones.
+static QUEUE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 struct PrintSettings {
     printer: String,
@@ -128,28 +136,10 @@ pub async fn print_photo(
     Ok(Json(result))
 }
 
-/// Recent print jobs, with active ones refreshed from the backend.
+/// Recent print jobs.
 pub async fn jobs(_admin: AdminAuth, State(st): State<AppState>) -> Result<Json<Value>, ApiError> {
-    let mut jobs = print_jobs::recent(&st.db, 50).await?;
-    for job in jobs.iter_mut() {
-        if job.status == "printing" || job.status == "queued" {
-            if let Some(job_ref) = &job.job_ref {
-                if let Ok(state) = st.printer.job_status(&job.printer, job_ref).await {
-                    let new_status = job_state_str(state);
-                    if new_status != job.status {
-                        let _ = print_jobs::update_status(
-                            &st.db,
-                            job.id,
-                            new_status,
-                            job.message.as_deref(),
-                        )
-                        .await;
-                        job.status = new_status.to_string();
-                    }
-                }
-            }
-        }
-    }
+    // Kept up to date by `follow`.
+    let jobs = print_jobs::recent(&st.db, 50).await?;
     Ok(Json(json!({ "jobs": jobs })))
 }
 
@@ -166,7 +156,7 @@ async fn load_settings(st: &AppState) -> Result<PrintSettings, ApiError> {
     })
 }
 
-/// The printer to use right now.
+/// The printer to use right now, ready for a new photo.
 async fn target(st: &AppState, settings: &PrintSettings) -> Result<String, ApiError> {
     let available = st.printer.list_printers().await.map_err(print_err)?;
     let Some(target) = snap_print::choose(&available, &settings.printer) else {
@@ -181,13 +171,139 @@ async fn target(st: &AppState, settings: &PrintSettings) -> Result<String, ApiEr
             "Der Drucker ist ausgeschaltet oder nicht angesteckt",
         ));
     }
+    if target.state == PrinterState::Stopped {
+        // Released as it is, it would print the old photo again.
+        clear_queue(st, &target.name, &target.message).await?;
+    }
     Ok(target.name.clone())
+}
+
+/// Throw away everything that waits and let the printer go on. A photo is never
+/// printed later or twice by itself: whoever still wants it presses the button.
+async fn clear_queue(st: &AppState, printer: &str, why: &str) -> Result<(), ApiError> {
+    tracing::warn!("print: clearing the queue of {printer}: {why}");
+    // First the outcome, so that nobody takes the vanished jobs for printed.
+    for job in print_jobs::give_up(&st.db, why).await? {
+        st.printer.cancel(&job).await;
+    }
+    // A stopped printer and jobs of others need root: snapstation-printer-clear.path.
+    if let Some(request) = setup_request().map(|r| r.with_file_name("printer-clear")) {
+        tokio::fs::write(&request, printer).await?;
+    }
+    for _ in 0..CLEAR_SECONDS * 4 {
+        let stopped = st.printer.list_printers().await.is_ok_and(|all| {
+            all.iter()
+                .any(|p| p.name == printer && p.state == PrinterState::Stopped)
+        });
+        let empty = st
+            .printer
+            .waiting(printer)
+            .await
+            .map_or(true, |w| w.is_empty());
+        if !stopped && empty {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    Ok(())
+}
+
+/// Admin: throw away everything that waits.
+pub async fn clear(_admin: AdminAuth, State(st): State<AppState>) -> Result<Json<Value>, ApiError> {
+    let settings = load_settings(&st).await?;
+    let _queue = QUEUE.lock().await;
+    let available = st.printer.list_printers().await.map_err(print_err)?;
+    if let Some(p) = snap_print::choose(&available, &settings.printer) {
+        clear_queue(&st, &p.name, "abgebrochen").await?;
+    }
+    Ok(Json(json!({ "ok": true })))
+}
+
+/// How a print is going, for the guest who waits for it.
+pub async fn job(
+    State(st): State<AppState>,
+    axum::extract::Path(id): axum::extract::Path<i64>,
+) -> Result<Json<Value>, ApiError> {
+    let (status, message) = print_jobs::outcome(&st.db, id).await?;
+    Ok(Json(json!({ "status": status, "message": message })))
+}
+
+/// After a start: what was open before is not printed any more.
+pub(crate) async fn start_over(st: &AppState) {
+    match print_jobs::give_up(&st.db, "abgebrochen").await {
+        Ok(jobs) => {
+            for job in jobs {
+                st.printer.cancel(&job).await;
+            }
+        }
+        Err(e) => tracing::warn!("print: {e}"),
+    }
+}
+
+/// Watch a job until it is printed or the printer gives up.
+async fn follow(st: AppState, id: i64, printer: String, job_ref: String, copies: u32) {
+    let patience = Duration::from_secs(PATIENCE_SECONDS * u64::from(copies));
+    let mut place = None;
+    let mut since = Instant::now();
+    loop {
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        // Somebody else cleared the queue.
+        if !print_jobs::outcome(&st.db, id)
+            .await
+            .is_ok_and(|(status, _)| status == "queued" || status == "printing")
+        {
+            return;
+        }
+        let Ok(waiting) = st.printer.waiting(&printer).await else {
+            continue;
+        };
+        let now = waiting.iter().position(|j| *j == job_ref);
+        if now.is_none() {
+            let _ = print_jobs::finish(&st.db, id, "done", None).await;
+            return;
+        }
+        if now != place {
+            place = now;
+            since = Instant::now();
+        }
+        let printers = st.printer.list_printers().await.unwrap_or_default();
+        let trouble = printers
+            .iter()
+            .find(|p| p.name == printer)
+            .filter(|p| p.state == PrinterState::Stopped || !p.connected)
+            .map(|p| p.message.clone());
+        let trouble = trouble
+            .or_else(|| (since.elapsed() > patience).then(|| "Der Drucker antwortet nicht".into()));
+        if let Some(why) = trouble {
+            let _queue = QUEUE.lock().await;
+            // Somebody was faster, and maybe the next photo is on its way already.
+            if !print_jobs::outcome(&st.db, id)
+                .await
+                .is_ok_and(|(status, _)| status == "queued" || status == "printing")
+            {
+                return;
+            }
+            if let Err(e) = clear_queue(&st, &printer, &why).await {
+                tracing::warn!("print: {}", e.message);
+            }
+            return;
+        }
+    }
 }
 
 /// Submit a print for a photo, enforcing the limit and recording the job.
 /// Honest failures (e.g. "kein Papier") are stored and returned as errors.
 async fn do_print(st: &AppState, photo: &Photo, wanted: Option<u32>) -> Result<Value, ApiError> {
     let settings = load_settings(st).await?;
+
+    let _queue = QUEUE.lock().await;
+    // Tapped again because nothing seemed to happen.
+    if print_jobs::is_open(&st.db, photo.id).await? {
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "Dieses Foto wird gerade schon gedruckt",
+        ));
+    }
 
     let target = target(st, &settings).await?;
 
@@ -247,6 +363,9 @@ async fn do_print(st: &AppState, photo: &Photo, wanted: Option<u32>) -> Result<V
             let status = job_state_str(state);
             let id =
                 print_jobs::insert(&st.db, photo.id, &target, Some(&job_ref), status, None).await?;
+            if matches!(state, JobState::Queued | JobState::Printing) {
+                tokio::spawn(follow(st.clone(), id, target.clone(), job_ref, opts.copies));
+            }
             Ok(json!({ "ok": true, "job_id": id, "printer": target, "status": status }))
         }
         Err(e) => {
@@ -311,6 +430,7 @@ pub async fn proof(_admin: AdminAuth, State(st): State<AppState>) -> Result<Json
         ));
     };
     let settings = load_settings(&st).await?;
+    let _queue = QUEUE.lock().await;
     let target = target(&st, &settings).await?;
     let sheet = paper_copy(st.config.photos_dir.join(&photo.original_path), |img| {
         *img = snap_imaging::proof::sheet(img, &PROOF);
