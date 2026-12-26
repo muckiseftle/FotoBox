@@ -708,7 +708,10 @@ export function renderKiosk(app: HTMLElement): void {
       show(searching, peers.length === 0);
       empties = peers.length > 0 ? 0 : empties + 1;
       // After ~10 s without anybody: the iPhone's own share sheet wakes AirDrop up.
-      tip.classList.toggle('hidden', empties < 10 && a?.bluetooth !== false);
+      const contactsOnly = peers.length === 0 && (a?.unwilling ?? 0) > 0;
+      const tipText = t(contactsOnly ? 'airdropContactsOnly' : 'airdropTip');
+      if (tip.textContent !== tipText) tip.textContent = tipText;
+      tip.classList.toggle('hidden', !contactsOnly && empties < 10 && a?.bluetooth !== false);
 
       const s = a?.send;
       if (mine && s && s.id === mine) {
@@ -976,6 +979,8 @@ export function renderKiosk(app: HTMLElement): void {
       return;
     }
     resetIdle();
+    // An open dialog (event choice, AirDrop) needs these keys for itself.
+    if (stage.querySelector('[role="dialog"][aria-modal="true"]')) return;
     if (ev.key === ' ' || ev.key === 'Enter') {
       ev.preventDefault();
       void shoot();

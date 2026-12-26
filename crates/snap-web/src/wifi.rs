@@ -108,6 +108,11 @@ pub struct Wired {
     connection: String,
 }
 
+/// Interfaces the AirDrop radio adds on top of its card: not cards themselves.
+fn is_helper_iface(dev: &str) -> bool {
+    matches!(dev, "awdlibss0" | "awdl0" | "mon0")
+}
+
 /// Parse `nmcli -t -f DEVICE,TYPE,STATE,CONNECTION device status`.
 fn parse_devices(text: &str) -> (Vec<(String, String, String)>, Vec<Wired>) {
     let mut wifi = Vec::new();
@@ -119,6 +124,7 @@ fn parse_devices(text: &str) -> (Vec<(String, String, String)>, Vec<Wired>) {
         }
         let (dev, kind, state, con) = (&f[0], &f[1], &f[2], &f[3]);
         match kind.as_str() {
+            "wifi" if is_helper_iface(dev) => {}
             "wifi" => wifi.push((dev.clone(), state.clone(), con.clone())),
             "ethernet" => wired.push(Wired {
                 device: dev.clone(),
@@ -463,8 +469,10 @@ mod tests {
     fn devices_are_sorted_by_type() {
         let (wifi, wired) = parse_devices(
             "wlp0s20f3:wifi:connected:Büro\nwlx00c0ca:wifi:connected:SnapStation-Hotspot\n\
-             enp0s31f6:ethernet:unavailable:\nlo:loopback:connected (externally):lo\n",
+             enp0s31f6:ethernet:unavailable:\nlo:loopback:connected (externally):lo\n\
+             awdlibss0:wifi:unmanaged:\nmon0:wifi:unmanaged:\n",
         );
+        // The AirDrop radio's helper interfaces are not cards of their own.
         assert_eq!(wifi.len(), 2);
         assert_eq!(wifi[1].2, HOTSPOT_CON);
         assert_eq!(wired.len(), 1);

@@ -30,7 +30,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::{mpsc, Notify};
 
 /// Name the iPhone shows as sender when nothing else is set.
@@ -45,6 +45,15 @@ const LOOK_LEASE: Duration = Duration::from_secs(45);
 const SEND_STALE: Duration = Duration::from_secs(300);
 const MAX_PEERS: usize = 32;
 const TICK: Duration = Duration::from_secs(2);
+/// iPhones answer the Bluetooth wake-up within 3 to 5 s. Nobody after this
+/// long: they meet on the other 5 GHz channel (44 or 149, by country).
+const HOP_AFTER: Duration = Duration::from_secs(9);
+/// Channel changes per search; afterwards the search stays where it is.
+const MAX_HOPS: u8 = 4;
+/// The link is down for a moment while the radio changes channel.
+const HOP_GRACE: Duration = Duration::from_secs(12);
+/// The radio's own state (what it hears), only reachable on the box itself.
+const RADIO_API: &str = "127.0.0.1:9930";
 
 /// The engine binary, if this is SnapStation-OS with the AirDrop package.
 fn engine_path() -> Option<PathBuf> {
@@ -87,6 +96,27 @@ pub(crate) async fn radio_iface() -> Option<String> {
     let bytes = tokio::fs::read(radio_status_file()?).await.ok()?;
     let s: Iface = serde_json::from_slice(&bytes).ok()?;
     (s.state != "off" && !s.iface.is_empty()).then_some(s.iface)
+}
+
+/// What the radio is asked to do or remember, next to its status file.
+fn radio_file(name: &str) -> Option<PathBuf> {
+    radio_status_file().map(|f| f.with_file_name(name))
+}
+
+/// Read one JSON document from the radio's local state server.
+async fn radio_api(path: &str) -> Option<Value> {
+    let ask = async {
+        let mut c = tokio::net::TcpStream::connect(RADIO_API).await.ok()?;
+        let req = format!("GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+        c.write_all(req.as_bytes()).await.ok()?;
+        let mut buf = Vec::new();
+        c.take(256 * 1024).read_to_end(&mut buf).await.ok()?;
+        let body = buf.windows(4).position(|w| w == b"\r\n\r\n")? + 4;
+        serde_json::from_slice(&buf[body..]).ok()
+    };
+    tokio::time::timeout(Duration::from_secs(1), ask)
+        .await
+        .ok()?
 }
 
 /// Validate the sender name the iPhone shows.
@@ -153,6 +183,26 @@ impl Sending {
     }
 }
 
+/// What the current or last search ran into, for the diagnosis.
+#[derive(Clone, Default, Serialize)]
+struct Search {
+    started: String,
+    /// Channels tried, with the most AWDL devices the radio heard on each.
+    channels: Vec<Heard>,
+    beacon: Option<bool>,
+    beacon_why: String,
+    /// Most devices that could receive at the same time.
+    found: usize,
+    /// Most devices that answered but do not accept from everyone.
+    unwilling: u64,
+}
+
+#[derive(Clone, Default, Serialize)]
+struct Heard {
+    channel: String,
+    devices: usize,
+}
+
 #[derive(Default)]
 struct Engine {
     tx: Option<mpsc::UnboundedSender<String>>,
@@ -164,6 +214,14 @@ struct Engine {
     beacon: Option<bool>,
     beacon_why: String,
     look_until: Option<Instant>,
+    /// Since when this search has been on its current channel.
+    hunt_since: Option<Instant>,
+    hops: u8,
+    /// A channel change is under way until then (the link is briefly gone).
+    hopping_until: Option<Instant>,
+    /// Devices that answered but take AirDrop from contacts only (or nobody).
+    unwilling: u64,
+    search: Option<Search>,
     peers: Vec<Peer>,
     send: Option<Sending>,
     error: String,
@@ -179,6 +237,11 @@ static ENGINE: Mutex<Engine> = Mutex::new(Engine {
     beacon: None,
     beacon_why: String::new(),
     look_until: None,
+    hunt_since: None,
+    hops: 0,
+    hopping_until: None,
+    unwilling: 0,
+    search: None,
     peers: Vec::new(),
     send: None,
     error: String::new(),
@@ -276,8 +339,24 @@ impl Engine {
                 if self.looking {
                     self.beacon = v.get("beacon").and_then(Value::as_bool);
                     self.beacon_why = clip(s("why"), 200);
+                    if self.hunt_since.is_none() {
+                        self.hunt_since = Some(Instant::now());
+                    }
+                    self.hopping_until = None;
+                    if let Some(l) = self.search.as_mut() {
+                        l.beacon = self.beacon;
+                        l.beacon_why = self.beacon_why.clone();
+                    }
                 } else {
                     self.peers.clear();
+                    self.unwilling = 0;
+                    self.hunt_since = None;
+                }
+            }
+            "unwilling" => {
+                self.unwilling = v.get("count").and_then(Value::as_u64).unwrap_or(0);
+                if let Some(l) = self.search.as_mut() {
+                    l.unwilling = l.unwilling.max(self.unwilling);
                 }
             }
             "peer" => {
@@ -294,6 +373,9 @@ impl Engine {
                     *p = peer;
                 } else if self.peers.len() < MAX_PEERS {
                     self.peers.push(peer);
+                }
+                if let Some(l) = self.search.as_mut() {
+                    l.found = l.found.max(self.peers.len());
                 }
             }
             "peer_gone" => {
@@ -321,6 +403,69 @@ impl Engine {
                 tracing::warn!("AirDrop-Engine: {}", self.error);
             }
             _ => {}
+        }
+    }
+
+    /// Start looking for devices (or keep looking). Returns whether this is a
+    /// new search.
+    fn look_on(&mut self, now: Instant) -> bool {
+        let fresh = self.look_until.is_none();
+        self.look_until = Some(now + LOOK_LEASE);
+        if fresh {
+            self.hops = 0;
+            self.hunt_since = None;
+            self.hopping_until = None;
+            self.search = Some(Search {
+                started: chrono::Local::now().format("%H:%M:%S").to_string(),
+                ..Search::default()
+            });
+        }
+        if fresh || !self.looking {
+            self.command(json!({"do": "look", "on": true}));
+        }
+        fresh
+    }
+
+    fn hopping(&self, now: Instant) -> bool {
+        self.hopping_until.is_some_and(|t| now < t)
+    }
+
+    /// Whether the radio should try the other channel: the search has been on
+    /// this one long enough and nobody at all answered.
+    fn wants_hop(&mut self, now: Instant) -> bool {
+        let waited = self
+            .hunt_since
+            .is_some_and(|t| now.duration_since(t) >= HOP_AFTER);
+        let alone = self.peers.is_empty()
+            && self.unwilling == 0
+            && !self.send.as_ref().is_some_and(|s| s.busy(now));
+        if self.look_until.is_none()
+            || !self.looking
+            || !self.link
+            || !waited
+            || !alone
+            || self.hops >= MAX_HOPS
+            || self.hopping(now)
+        {
+            return false;
+        }
+        self.hops += 1;
+        self.hunt_since = None;
+        self.hopping_until = Some(now + HOP_GRACE);
+        true
+    }
+
+    /// Note how many devices the radio hears on its channel.
+    fn heard(&mut self, channel: &str, devices: usize) {
+        let Some(l) = self.search.as_mut() else {
+            return;
+        };
+        match l.channels.iter_mut().find(|h| h.channel == channel) {
+            Some(h) => h.devices = h.devices.max(devices),
+            None => l.channels.push(Heard {
+                channel: channel.to_string(),
+                devices,
+            }),
         }
     }
 
@@ -376,6 +521,74 @@ fn rfkill() -> Vec<Value> {
         .collect()
 }
 
+/// One line of the diagnosis in plain words.
+#[derive(Serialize, Debug, PartialEq)]
+struct Finding {
+    /// `success`, `warning`, `error` or `info`.
+    tone: &'static str,
+    text: String,
+}
+
+/// What the last search says about this box, in plain words.
+fn findings(ready: Result<(), String>, search: Option<&Search>) -> Vec<Finding> {
+    let mut out = Vec::new();
+    let mut say = |tone, text: String| out.push(Finding { tone, text });
+    if let Err(why) = ready {
+        say("error", why);
+        return out;
+    }
+    say("success", "Der AirDrop-Funk läuft.".into());
+    let Some(s) = search else {
+        say("info", "Es wurde noch nicht nach Geräten gesucht.".into());
+        return out;
+    };
+    match s.beacon {
+        Some(true) => say(
+            "success",
+            "Bluetooth weckt die iPhones in der Nähe.".into(),
+        ),
+        Some(false) => say(
+            "error",
+            format!(
+                "Der Bluetooth-Weckruf geht nicht raus ({}). iPhones finden die Box nur, solange dort „Teilen“ offen ist.",
+                if s.beacon_why.is_empty() { "ohne Grund" } else { &s.beacon_why }
+            ),
+        ),
+        None => say("info", "Bluetooth hat noch nicht geantwortet.".into()),
+    }
+    let list = s
+        .channels
+        .iter()
+        .map(|h| format!("Kanal {}: {}", h.channel, h.devices))
+        .collect::<Vec<_>>()
+        .join(", ");
+    if !list.is_empty() {
+        say("info", format!("Gehörte AirDrop-Geräte – {list}."));
+    }
+    if s.found > 0 {
+        say(
+            "success",
+            format!("{} Gerät(e) gefunden, das Senden kann losgehen.", s.found),
+        );
+    } else if s.unwilling > 0 {
+        say(
+            "warning",
+            "Ein Gerät antwortet, nimmt aber nur von Kontakten an. Am iPhone AirDrop auf „Für alle (10 Minuten)“ stellen.".into(),
+        );
+    } else if s.channels.iter().any(|h| h.devices > 0) {
+        say(
+            "warning",
+            "Geräte sind zu hören, aber keines meldet sich als Empfänger. Am iPhone AirDrop auf „Für alle (10 Minuten)“ stellen und den Bildschirm anlassen.".into(),
+        );
+    } else {
+        say(
+            "warning",
+            "Kein Gerät zu hören. Am iPhone WLAN und Bluetooth einschalten, den persönlichen Hotspot aus, Bildschirm an und AirDrop auf „Für alle (10 Minuten)“.".into(),
+        );
+    }
+    out
+}
+
 /// `GET /api/airdrop/diagnose` (admin): everything needed to see why
 /// AirDrop does not work on this box, as one report.
 pub async fn diagnose(_admin: AdminAuth, State(st): State<AppState>) -> Result<Response, ApiError> {
@@ -397,8 +610,11 @@ pub async fn diagnose(_admin: AdminAuth, State(st): State<AppState>) -> Result<R
             "beacon_why": e.beacon_why,
             "error": e.error,
             "peers": e.peers.len(),
+            "unwilling": e.unwilling,
         })
     };
+    let search = engine().search.clone();
+    let (air_status, air_peers) = tokio::join!(radio_api("/status"), radio_api("/peers"));
     let (cards, _) = crate::wifi::scan_hardware().await.unwrap_or_default();
     let bluetooth: Vec<String> = std::fs::read_dir("/sys/class/bluetooth")
         .map(|d| {
@@ -424,7 +640,23 @@ pub async fn diagnose(_admin: AdminAuth, State(st): State<AppState>) -> Result<R
         .iter()
         .cloned()
         .collect();
+    let ready = if !stored.enabled {
+        Err("AirDrop ist aus – oben auswählen und speichern.".to_string())
+    } else if radio.get("state").and_then(Value::as_str) != Some("active") {
+        let why = radio.get("message").and_then(Value::as_str).unwrap_or("");
+        Err(format!("Der AirDrop-Funk läuft nicht. {why}")
+            .trim()
+            .to_string())
+    } else if engine_state["running"] != json!(true) {
+        let why = engine_state["error"].as_str().unwrap_or("");
+        Err(format!("Die AirDrop-Engine läuft nicht. {why}")
+            .trim()
+            .to_string())
+    } else {
+        Ok(())
+    };
     let body = json!({
+        "findings": findings(ready, search.as_ref()),
         "version": env!("CARGO_PKG_VERSION"),
         "time": chrono::Local::now().to_rfc3339(),
         "available": available(),
@@ -433,6 +665,8 @@ pub async fn diagnose(_admin: AdminAuth, State(st): State<AppState>) -> Result<R
         "name": stored.name,
         "radio": radio,
         "engine": engine_state,
+        "search": search,
+        "air": { "status": air_status, "peers": air_peers },
         "wifi_cards": cards,
         "bluetooth_controllers": bluetooth,
         "rfkill": rfkill(),
@@ -531,6 +765,7 @@ pub async fn supervise(st: AppState) {
     let mut child: Option<Child> = None;
     let mut backoff = Duration::from_secs(2);
     let mut next_start = Instant::now();
+    let mut good_channel = String::new();
     loop {
         let now = Instant::now();
         let wanted = match load(&st).await {
@@ -577,10 +812,47 @@ pub async fn supervise(st: AppState) {
             }
         }
         engine().expire_look(Instant::now());
+        follow_channel(&mut good_channel).await;
 
         tokio::select! {
             _ = tokio::time::sleep(TICK) => {}
             _ = wake().notified() => {}
+        }
+    }
+}
+
+/// While somebody searches: change to the other channel when nobody answers on
+/// this one, and remember the channel a device was found on.
+async fn follow_channel(good: &mut String) {
+    let (searching, found) = {
+        let e = engine();
+        (e.look_until.is_some() && e.link, !e.peers.is_empty())
+    };
+    if !searching {
+        return;
+    }
+    let Some(radio) = radio_status().await.filter(|r| r.state == "active") else {
+        return;
+    };
+    if let Some(Value::Array(peers)) = radio_api("/peers").await {
+        engine().heard(&radio.channel, peers.len());
+    }
+    if found {
+        if *good != radio.channel && matches!(radio.channel.as_str(), "44" | "149") {
+            if let Some(f) = radio_file("airdrop-channel") {
+                let _ = tokio::fs::write(f, &radio.channel).await;
+            }
+            *good = radio.channel;
+        }
+        return;
+    }
+    if engine().wants_hop(Instant::now()) {
+        tracing::info!(
+            "AirDrop: niemand auf Kanal {} – anderer Kanal",
+            radio.channel
+        );
+        if let Some(f) = radio_file("airdrop-hop") {
+            let _ = tokio::fs::write(f, b"").await;
         }
     }
 }
@@ -639,6 +911,8 @@ struct RadioStatus {
     message: String,
     #[serde(default)]
     bluetooth: Option<bool>,
+    #[serde(default)]
+    channel: String,
 }
 
 async fn radio_status() -> Option<RadioStatus> {
@@ -659,6 +933,8 @@ pub struct AirdropStatus {
     /// Whether iPhones get woken up (Bluetooth works); `None` = not known yet.
     bluetooth: Option<bool>,
     looking: bool,
+    /// Devices nearby that take AirDrop from contacts only.
+    unwilling: u64,
     peers: Vec<Peer>,
     send: Option<Sending>,
 }
@@ -668,6 +944,7 @@ pub async fn status(_who: LocalOrAdmin, State(st): State<AppState>) -> Result<Re
     let stored = load(&st).await?;
     let available = available();
     let radio = radio_status().await;
+    let now = Instant::now();
     let e = engine();
     let (state, message) = if !available {
         (
@@ -690,7 +967,7 @@ pub async fn status(_who: LocalOrAdmin, State(st): State<AppState>) -> Result<Re
                 "Der AirDrop-Funk ist aus (Wartungsmenü?). Speichern schaltet ihn wieder ein."
                     .to_string(),
             ),
-            Some("active") if e.running && e.link => (
+            Some("active") if e.running && (e.link || e.hopping(now)) => (
                 "ready",
                 radio
                     .as_ref()
@@ -713,7 +990,8 @@ pub async fn status(_who: LocalOrAdmin, State(st): State<AppState>) -> Result<Re
         state: state.to_string(),
         message,
         bluetooth,
-        looking: ready && e.looking,
+        looking: ready && (e.looking || e.hopping(now)),
+        unwilling: if ready { e.unwilling } else { 0 },
         peers: if ready { e.peers.clone() } else { Vec::new() },
         send: e.send.clone(),
     };
@@ -730,11 +1008,7 @@ pub struct LookReq {
 pub async fn look(_who: LocalOrAdmin, Json(req): Json<LookReq>) -> Json<Value> {
     let mut e = engine();
     if req.on {
-        let fresh = e.look_until.is_none();
-        e.look_until = Some(Instant::now() + LOOK_LEASE);
-        if fresh || !e.looking {
-            e.command(json!({"do": "look", "on": true}));
-        }
+        e.look_on(Instant::now());
     } else if e.look_until.take().is_some() {
         e.command(json!({"do": "look", "on": false}));
     }
@@ -915,6 +1189,84 @@ mod tests {
         e.stopped(gen, "weg");
         assert!(e.peers.is_empty() && !e.running);
         assert_eq!(e.send.as_ref().unwrap().state, "failed");
+    }
+
+    #[test]
+    fn a_search_nobody_answers_tries_the_other_channel() {
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let mut e = fresh();
+        let gen = e.started(tx);
+        let looking = json!({"event": "looking", "on": true, "beacon": true, "why": ""});
+        e.event(gen, &json!({"event": "ready"}));
+        e.event(gen, &json!({"event": "link", "up": true}));
+        let start = Instant::now();
+        assert!(e.look_on(start));
+        e.event(gen, &looking);
+        let later = Instant::now() + HOP_AFTER;
+        assert!(!e.wants_hop(start), "first give this channel its time");
+        assert!(e.wants_hop(later));
+        assert!(e.hopping(later) && !e.wants_hop(later), "one at a time");
+
+        // The radio comes back on the other channel: the clock starts anew.
+        e.event(gen, &json!({"event": "link", "up": false}));
+        e.event(gen, &json!({"event": "looking", "on": false}));
+        assert!(e.hopping(later), "the kiosk still sees a running search");
+        e.event(gen, &json!({"event": "link", "up": true}));
+        e.event(gen, &looking);
+        assert!(!e.hopping(later) && !e.wants_hop(Instant::now()));
+
+        // Somebody is here, even if only for contacts: stay.
+        let later = Instant::now() + HOP_AFTER;
+        e.event(gen, &json!({"event": "unwilling", "count": 1}));
+        assert!(!e.wants_hop(later));
+        e.event(gen, &json!({"event": "unwilling", "count": 0}));
+        e.event(
+            gen,
+            &json!({"event": "peer", "id": "a", "name": "A", "model": "iPhone15,2"}),
+        );
+        assert!(!e.wants_hop(later));
+        e.event(gen, &json!({"event": "peer_gone", "id": "a"}));
+        assert!(e.wants_hop(later));
+
+        // Not forever: the radio settles after a few changes.
+        for _ in 0..10 {
+            e.event(gen, &looking);
+            e.wants_hop(Instant::now() + HOP_AFTER);
+        }
+        assert_eq!(e.hops, MAX_HOPS);
+
+        e.heard("44", 0);
+        e.heard("149", 2);
+        e.heard("149", 1);
+        let l = e.search.as_ref().unwrap();
+        assert_eq!((l.found, l.unwilling, l.beacon), (1, 1, Some(true)));
+        assert_eq!(
+            (l.channels[1].channel.as_str(), l.channels[1].devices),
+            ("149", 2)
+        );
+    }
+
+    #[test]
+    fn findings_name_the_problem() {
+        let last = |s: &Search| findings(Ok(()), Some(s)).pop().unwrap();
+        assert_eq!(findings(Err("aus".into()), None).len(), 1);
+        let mut s = Search {
+            beacon: Some(true),
+            channels: vec![Heard {
+                channel: "44".into(),
+                devices: 0,
+            }],
+            ..Search::default()
+        };
+        assert!(last(&s).text.starts_with("Kein Gerät zu hören"));
+        s.channels[0].devices = 1;
+        assert!(last(&s).text.starts_with("Geräte sind zu hören"));
+        s.unwilling = 1;
+        assert!(last(&s).text.contains("nur von Kontakten"));
+        s.found = 1;
+        assert_eq!(last(&s).tone, "success");
+        s.beacon = Some(false);
+        assert!(findings(Ok(()), Some(&s)).iter().any(|f| f.tone == "error"));
     }
 
     #[test]

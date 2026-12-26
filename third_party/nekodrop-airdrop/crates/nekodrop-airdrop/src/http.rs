@@ -9,7 +9,7 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 pub const MAX_HEAD_BYTES: usize = 64 * 1024;
 pub const MAX_CHUNK_LINE_BYTES: usize = 128;
 pub const MAX_TRAILER_BYTES: usize = 8 * 1024;
-const READ_CHUNK: usize = 256 * 1024;
+
 
 #[derive(Debug, Clone)]
 pub struct Head {
@@ -68,59 +68,54 @@ pub fn framing(head: &Head, limit: u64) -> Result<Framing, BodyError> {
 }
 
 pub struct Conn<S> {
+    read_chunk: usize,
     pub io: S,
     buf: Vec<u8>,
     pos: usize,
+    end: usize,
     pub eof: bool,
 }
 
-impl<S: AsyncRead + AsyncWrite + Unpin> Conn<S> {
+impl<S: AsyncRead + Unpin> Conn<S> {
     pub fn new(io: S) -> Self {
-        Conn { io, buf: Vec::with_capacity(READ_CHUNK), pos: 0, eof: false }
+        let read_chunk=nekodrop_transfer::tuning::size("airdrop","httpRead");
+        Conn { io, read_chunk, buf: Vec::with_capacity(read_chunk), pos: 0, end: 0, eof: false }
     }
 
     pub fn buffered(&self) -> &[u8] {
-        &self.buf[self.pos..]
+        &self.buf[self.pos..self.end]
     }
 
     pub fn consume(&mut self, n: usize) {
         self.pos += n;
-        if self.pos == self.buf.len() {
-            self.buf.clear();
+        if self.pos == self.end {
             self.pos = 0;
+            self.end = 0;
+            if self.buf.capacity() > self.read_chunk * 2 {
+                self.buf.clear();
+                self.buf.shrink_to(self.read_chunk);
+            }
         }
     }
 
     /// Read more into the buffer. Cancel-safe. Ok(0) at end of stream.
     pub async fn fill(&mut self) -> io::Result<usize> {
-        if self.pos > 0 && self.pos * 2 > self.buf.capacity() {
-            self.buf.drain(..self.pos);
+        // Reuse initialized storage across short TLS reads. Only [pos, end)
+        // is live: cancellation, EOF and errors never publish stale bytes.
+        if self.pos > 0 {
+            self.buf.copy_within(self.pos..self.end, 0);
+            self.end -= self.pos;
             self.pos = 0;
         }
-        let len = self.buf.len();
-        struct RestoreLen<'a>(&'a mut Vec<u8>, usize);
-        impl Drop for RestoreLen<'_> {
-            fn drop(&mut self) {
-                self.0.truncate(self.1);
-            }
+        if self.end == self.buf.len() {
+            self.buf.resize(self.end + self.read_chunk, 0);
         }
-        self.buf.resize(len + READ_CHUNK, 0);
-        let guard = RestoreLen(&mut self.buf, len);
-        let r = self.io.read(&mut guard.0[len..]).await;
-        std::mem::forget(guard);
-        match r {
-            Ok(n) => {
-                self.buf.truncate(len + n);
-                if n == 0 {
-                    self.eof = true;
-                }
-                Ok(n)
-            }
-            Err(e) => {
-                self.buf.truncate(len);
-                Err(e)
-            }
+        let n = self.io.read(&mut self.buf[self.end..]).await?;
+        self.end += n;
+        if n == 0 {
+            self.eof = true;
         }
+        Ok(n)
     }
 
     pub async fn fill_timeout(&mut self, t: Duration) -> io::Result<usize> {
@@ -134,6 +129,9 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Conn<S> {
     pub async fn read_head(&mut self, idle: Duration) -> io::Result<Option<Head>> {
         loop {
             if let Some(end) = find_head_end(self.buffered()) {
+                if end > MAX_HEAD_BYTES {
+                    return Err(io::Error::new(io::ErrorKind::InvalidData, "head too long"));
+                }
                 let text = String::from_utf8_lossy(&self.buffered()[..end]).into_owned();
                 self.consume(end);
                 return parse_head(&text).map(Some).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "malformed head"));
@@ -150,7 +148,24 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Conn<S> {
         }
     }
 
-    /// Read one line up to `max` bytes (including its LF).
+    /// Read the final response, consuming any bounded interim headers.
+    pub(crate) async fn final_head(&mut self, idle: Duration) -> io::Result<Head> {
+        // Informational responses do not determine the transfer outcome.
+        for _ in 0..=8 {
+            let h = self.read_head(idle).await?.ok_or_else(||
+                io::Error::new(io::ErrorKind::UnexpectedEof, "remote disconnected"))?;
+            if matches!(h.first.as_str(), "HTTP/1.0" | "HTTP/1.1") {
+                match h.status() {
+                    100 | 102..=199 => continue,
+                    200..=599 => return Ok(h),
+                    _ => (),
+                }
+            }
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid HTTP response"));
+        }
+        Err(io::Error::new(io::ErrorKind::InvalidData, "too many interim responses"))
+    }
+
     pub async fn read_line(&mut self, max: usize, idle: Duration) -> io::Result<Vec<u8>> {
         loop {
             if let Some(i) = self.buffered().iter().position(|&b| b == b'\n') {
@@ -271,6 +286,15 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Conn<S> {
         }
     }
 
+}
+impl<S: AsyncRead + AsyncWrite + Unpin> Conn<S> {
+    /// Preserve read-ahead (including an early response) across the split.
+    pub(crate) fn split(self) -> (Conn<tokio::io::ReadHalf<S>>, tokio::io::WriteHalf<S>) {
+        let Self { io, read_chunk, buf, pos, end, eof } = self;
+        let (io, tx) = tokio::io::split(io);
+        (Conn { io, read_chunk, buf, pos, end, eof }, tx)
+    }
+
     pub async fn write_all(&mut self, data: &[u8]) -> io::Result<()> {
         self.io.write_all(data).await
     }
@@ -351,4 +375,34 @@ pub fn reason(status: u16) -> &'static str {
         507 => "Insufficient Storage",
         _ => "Status",
     }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn interim_headers_do_not_end_a_transfer() {
+    let mut c = Conn::new(&b"HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 103 Hint\r\n\r\nHTTP/1.1 503 Busy\r\n\r\n"[..]);
+    assert_eq!(c.final_head(Duration::from_secs(1)).await.unwrap().status(), 503);
+    let mut c = Conn::new(&b"HTTP/1.1 101 Switch\r\n\r\n"[..]);
+    assert!(c.final_head(Duration::from_secs(1)).await.is_err());
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn reused_buffer_keeps_only_live_bytes_across_cancellation_and_eof() {
+    let (mut writer, reader) = tokio::io::duplex(32);
+    let mut conn = Conn::new(reader);
+    writer.write_all(b"headerbody").await.unwrap();
+    conn.fill().await.unwrap();
+    conn.consume(6);
+    assert_eq!(conn.fill_timeout(Duration::from_millis(5)).await.unwrap_err().kind(), io::ErrorKind::TimedOut);
+    assert_eq!(conn.buffered(), b"body");
+    writer.write_all(b"end").await.unwrap();
+    conn.fill().await.unwrap();
+    assert_eq!(conn.buffered(), b"bodyend");
+    conn.consume(7);
+    writer.write_all(b"x").await.unwrap();
+    conn.fill().await.unwrap();
+    drop(writer);
+    assert_eq!(conn.fill().await.unwrap(),0);
+    assert_eq!(conn.buffered(),b"x");
 }

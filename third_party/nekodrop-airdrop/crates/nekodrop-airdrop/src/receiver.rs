@@ -27,6 +27,10 @@ use tokio::task::JoinHandle;
 use tokio_rustls::rustls::ServerConfig;
 use tokio_rustls::TlsAcceptor;
 
+mod disk;
+mod reserve;
+pub(crate) use reserve::Lease;
+
 pub const SERVICE_TYPE: &str = "_airdrop._tcp.local";
 pub const DEFAULT_INTERFACE: &str = "awdl0";
 pub const DEFAULT_PORT: u16 = 8771;
@@ -44,11 +48,46 @@ pub const END_MARKER_WAIT: Duration = Duration::from_millis(500);
 pub const MAX_METADATA_BYTES: u64 = 1024 * 1024;
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_PREVIEW_BYTES: usize = 2 * 1024 * 1024;
-const LINK_TRAILING_PUNCT: &[char] = &[
-    '.', ',', ';', ':', '!', '?', ')', ']', '}', '）', '】', '》', '。', '，', '；', '：', '！', '？',
-];
+
+/// Media capabilities advertised in `/Discover` and `/Ask` responses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MediaMode {
+    /// Version 1 baseline: iPhone transcodes HEIC to JPEG and HEVC to H.264.
+    #[default]
+    Compatible,
+    /// Version 3 codecs only: iPhone keeps HEVC/ProRes videos lossless without
+    /// slow on-device transcoding, while still converting HEIC photos to JPEG
+    /// because `ContainerFormats` (`public.heif-standard`) is omitted.
+    Split,
+    /// Full Version 3 capabilities: iPhone sends original HEIC photos, Live Photos,
+    /// and HEVC/ProRes videos untouched.
+    Original,
+}
+
+impl MediaMode {
+    pub fn parse(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "original" => Self::Original,
+            "split" => Self::Split,
+            _ => Self::Compatible,
+        }
+    }
+
+    pub fn capabilities(self) -> &'static [u8] {
+        match self {
+            Self::Compatible => MEDIA_CAPABILITIES,
+            Self::Split => MEDIA_CAPABILITIES_SPLIT,
+            Self::Original => MEDIA_CAPABILITIES_ORIGINAL,
+        }
+    }
+}
 
 const MEDIA_CAPABILITIES: &[u8] = br#"{"Version":1}"#;
+/// Apple PFMediaCapabilities v3 codecs-only profile: advertises hardware HEVC
+/// and ProRes decode while omitting `public.heif-standard` and Live Photo keys,
+/// so iOS avoids slow video transcoding yet converts HEIC photos to JPEG.
+const MEDIA_CAPABILITIES_SPLIT: &[u8] =
+    br#"{"SupportsAdjustmentBaseResources":true,"Version":3,"Codecs":{"hvc1":{"Profiles":{"VTIsHDRAllowedOnDevice":true,"VTSupportedProfiles":[1,2,3,4],"VTDoViIsHardwareAccelerated":true,"VTDoViSupportedLevels":["01","02","03","04","05","06","07","08","09"],"VTPerProfileSupport":{"1":{"VTMaxPlaybackLevel":186,"VTIsHardwareAccelerated":true,"VTMaxDecodeLevel":186},"2":{"VTMaxPlaybackLevel":186,"VTIsHardwareAccelerated":true,"VTMaxDecodeLevel":186},"3":{"VTMaxPlaybackLevel":186,"VTIsHardwareAccelerated":true,"VTMaxDecodeLevel":186},"4":{"VTMaxPlaybackLevel":186,"VTIsHardwareAccelerated":true,"VTMaxDecodeLevel":186}},"VTDoViSupportedProfiles":["05","08"]}},"CodecSupport":{"VTIsHDRAllowedOnDevice":true,"VTCodecSupportDict":{"hvc1":{"VTIsHDRAllowedOnDevice":true,"VTPerProfileSupport":{"1":{"VTMaxPlaybackLevel":186,"VTIsHardwareAccelerated":true,"VTMaxDecodeLevel":186},"2":{"VTMaxPlaybackLevel":186,"VTIsHardwareAccelerated":true,"VTMaxDecodeLevel":186},"3":{"VTMaxPlaybackLevel":186,"VTIsHardwareAccelerated":true,"VTMaxDecodeLevel":186},"4":{"VTMaxPlaybackLevel":186,"VTIsHardwareAccelerated":true,"VTMaxDecodeLevel":186}},"VTSupportedProfiles":[1,2,3,4]},"apcs":{"VTIsHardwareAccelerated":true},"apcn":{"VTIsHardwareAccelerated":true},"apch":{"VTIsHardwareAccelerated":true},"apco":{"VTIsHardwareAccelerated":true},"ap4x":{"VTIsHardwareAccelerated":true},"ap4h":{"VTIsHardwareAccelerated":true}}}}}"#;
 /// Apple PFMediaCapabilities v3, as a live iOS 26 iPhone and Apple Silicon Mac answer
 /// /Discover (#444). iOS ignores the old Version 1 keys and transcodes HEIC to JPEG
 /// and HEVC to H.264 before /Ask.
@@ -130,41 +169,72 @@ pub fn is_web_link(item: &str) -> bool {
     !host.is_empty()
 }
 
-pub fn extract_web_links(ask: &plist::Dictionary) -> Vec<String> {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    let re = RE.get_or_init(|| Regex::new(r#"https?://[^\s<>"'\x00-\x1f\x7f]+"#).unwrap());
+const SHARED_TEXT: &str = "shared-text.txt";
+
+/// Only a batch consisting entirely of URLs represents shortcuts. Keep original
+/// whitespace and order when a share contains a caption or free-form text.
+fn shared_items(ask: &plist::Dictionary, has_files: bool) -> (Vec<String>, Option<String>) {
     let Some(items) = ask.get("Items").and_then(|v| v.as_array()) else {
-        return Vec::new();
+        return (Vec::new(), None);
     };
-    let mut found = Vec::new();
-    let mut seen = HashSet::new();
-    let mut push = |url: &str| {
-        if is_web_link(url) && seen.insert(url.to_string()) {
-            found.push(url.to_string());
-        }
+    let contains_web_link = |s: &str| {
+        let lower = s.to_ascii_lowercase();
+        lower.contains("http://") || lower.contains("https://")
     };
+    let mut parts = Vec::new();
     for item in items {
         if let Some(s) = item.as_string() {
-            if is_web_link(s) {
-                push(s);
-                continue;
-            }
-            for m in re.find_iter(s) {
-                let cleaned = m.as_str().trim_end_matches(LINK_TRAILING_PUNCT);
-                push(cleaned);
-            }
+            parts.push(s);
         } else if let Some(dict) = item.as_dictionary() {
-            for val in dict.values() {
-                if let Some(s) = val.as_string() {
-                    for m in re.find_iter(s) {
-                        let cleaned = m.as_str().trim_end_matches(LINK_TRAILING_PUNCT);
-                        push(cleaned);
-                    }
+            for (key, value) in dict {
+                let Some(s) = value.as_string() else { continue };
+                // Metadata such as a type identifier is not part of the payload.
+                if matches!(key.to_ascii_lowercase().as_str(), "text" | "title" | "string" | "public.plain-text")
+                    || contains_web_link(s)
+                {
+                    parts.push(s);
                 }
             }
         }
     }
-    found
+    let mut urls = Vec::new();
+    let mut seen = HashSet::new();
+    let mut mixed = false;
+    for part in &parts {
+        let url = part.trim_start_matches('\u{feff}').trim();
+        if url.is_empty() {
+            continue;
+        }
+        if names::is_sendable_url(url) && !url.contains(['<', '>', '"']) {
+            if seen.insert(url) {
+                urls.push(url.to_owned());
+            }
+        } else {
+            mixed = true;
+        }
+    }
+    if mixed {
+        // File-only offers can also carry descriptive strings in Items.
+        if has_files && !parts.iter().any(|s| contains_web_link(s)) {
+            return (Vec::new(), None);
+        }
+        return (Vec::new(), Some(parts.join("\n")));
+    }
+    (urls, None)
+}
+
+fn store_shared_text(dest: &std::path::Path, text: &str) -> io::Result<String> {
+    use std::io::Write;
+    let (name, mut file) = store::open_new(dest, SHARED_TEXT)?;
+    let path = dest.join(&name);
+    if let Err(e) = file.write_all(text.as_bytes()) {
+        drop(file);
+        let _ = std::fs::remove_file(path);
+        return Err(e);
+    }
+    drop(file);
+    store::mark_as_downloaded(&path);
+    Ok(name)
 }
 
 fn save_preview_icon(ask: &plist::Dictionary, key: &str) -> String {
@@ -187,11 +257,16 @@ fn save_preview_icon(ask: &plist::Dictionary, key: &str) -> String {
     if std::fs::create_dir_all(&root).is_err() {
         return String::new();
     }
-    if let Ok(entries) = std::fs::read_dir(&root) {
+    let clean = root.clone();
+    tokio::task::spawn_blocking(move || {
+    if let Ok(entries) = std::fs::read_dir(&clean) {
         let mut items: Vec<(std::time::SystemTime, PathBuf)> = entries
             .filter_map(|e| e.ok())
             .filter_map(|e| {
                 let p = e.path();
+                if !e.file_name().to_string_lossy().starts_with("ask-") || !e.file_type().ok()?.is_file() {
+                    return None;
+                }
                 let m = e.metadata().ok()?.modified().ok()?;
                 Some((m, p))
             })
@@ -201,19 +276,35 @@ fn save_preview_icon(ask: &plist::Dictionary, key: &str) -> String {
             let _ = std::fs::remove_file(stale);
         }
     }
-    let out = root.join(format!("ask-{}-{}{}", names::safe_name(key, "icon"), std::process::id(), ext));
-    if std::fs::write(&out, icon).is_ok() {
+    });
+    let out = root.join(format!("ask-{}-{}{}", names::safe_name(key, "icon"), uuid::Uuid::new_v4(), ext));
+    use std::io::Write;
+    if std::fs::File::create_new(&out).and_then(|mut f| f.write_all(icon)).is_ok() {
         out.to_string_lossy().into_owned()
     } else {
         String::new()
     }
 }
 
+pub(crate) fn set_send_budget(sock: &TcpStream, cap: usize) {
+    let r = SockRef::from(sock);
+    let target = nekodrop_transfer::tuning::size("airdrop", "tcpSend").min(cap);
+    let _ = r.set_send_buffer_size(target);
+    if let (Ok(tx), Ok(rx)) = (r.send_buffer_size(), r.recv_buffer_size()) {
+        nekodrop_transfer::tuning::socket_observed(tx, rx);
+    }
+}
+
 pub fn tune_socket(sock: &TcpStream) {
     let _ = sock.set_nodelay(true);
     let r = SockRef::from(sock);
-    let _ = r.set_recv_buffer_size(4 * 1024 * 1024);
-    let _ = r.set_send_buffer_size(4 * 1024 * 1024);
+    use nekodrop_transfer::tuning;
+    let ceiling = if crate::control::pressure() { 2 * 1024 * 1024 } else { 8 * 1024 * 1024 };
+    let _ = r.set_recv_buffer_size(tuning::size("airdrop","tcpReceive").min(ceiling));
+    let _ = r.set_send_buffer_size(tuning::size("airdrop","tcpSend").min(ceiling));
+    if let (Ok(tx),Ok(rx))=(r.send_buffer_size(),r.recv_buffer_size()){
+        tuning::socket_observed(tx,rx);
+    }
 }
 
 fn is_port_blocked(e: &io::Error) -> bool {
@@ -261,7 +352,7 @@ pub struct Receiving {
     announcer_task: Option<JoinHandle<()>>,
     address_tx: Option<watch::Sender<Ipv6Addr>>,
     index: u32,
-    beacon: Option<Beacon>,
+    beacon: Option<tokio::task::JoinHandle<Beacon>>,
     said: Option<(bool, Option<String>)>,
 }
 
@@ -341,6 +432,7 @@ impl Receiving {
         let loopback = self.loopback;
         let mut accept_stop = stop_rx.clone();
         self.accept_task = Some(tokio::spawn(async move {
+            let connections = Arc::new(Semaphore::new(12));
             loop {
                 let accepted = tokio::select! {
                     r = listener.accept() => r,
@@ -358,6 +450,8 @@ impl Receiving {
                 if !ok_scope {
                     continue;
                 }
+                let Ok(session) = connections.clone().try_acquire_owned() else { continue };
+                let Ok(buffers) = crate::control::memory().try_acquire_many(2) else { continue };
                 let peer_ip = v6.ip().to_string();
                 log::info!("connection from [{peer_ip}]:{}", v6.port());
                 tune_socket(&tcp);
@@ -366,7 +460,8 @@ impl Receiving {
                 let inc_clone = incoming.clone();
                 let conn_stop = accept_stop.clone();
                 tokio::spawn(async move {
-                    serve_tls(tcp, v6.port(), peer_ip, acc_clone, st_clone, inc_clone, conn_stop).await;
+                    let _limits = (session, buffers);
+                    serve_tls(tcp, v6, peer_ip, acc_clone, st_clone, inc_clone, conn_stop).await;
                 });
             }
         }));
@@ -392,10 +487,7 @@ impl Receiving {
 
         log::info!("receiving as {name} on port {port} into {}", dest.display());
         if std::env::var("NEKODROP_BLE_STANDBY").as_deref() == Ok("1") {
-            let b = tokio::task::block_in_place(|| Beacon::acquire(false));
-            if b.on {
-                self.beacon = Some(b);
-            }
+            self.beacon = Some(tokio::task::spawn_blocking(|| Beacon::acquire(false)));
         }
         self.say(true, None, port);
         true
@@ -403,16 +495,22 @@ impl Receiving {
 
     pub async fn stop(&mut self, reason: Option<&str>) {
         if let Some(b) = self.beacon.take() {
-            tokio::task::block_in_place(|| drop(b));
+            // Await the handle off the command path, then join the COM
+            // publisher thread on the blocking pool, never the reactor.
+            tokio::spawn(async move {
+                if let Ok(lease) = b.await {
+                    let _ = tokio::task::spawn_blocking(move || drop(lease)).await;
+                }
+            });
         }
         if let Some(tx) = self.stop_tx.take() {
             let _ = tx.send(true);
             self.address_tx = None;
-            if let Some(t) = self.announcer_task.take() {
-                let _ = tokio::time::timeout(Duration::from_secs(2), t).await;
-            }
-            if let Some(t) = self.accept_task.take() {
-                let _ = tokio::time::timeout(Duration::from_secs(2), t).await;
+            for mut task in [self.announcer_task.take(), self.accept_task.take()].into_iter().flatten() {
+                if tokio::time::timeout(Duration::from_secs(2), &mut task).await.is_err() {
+                    task.abort();
+                    let _ = task.await;
+                }
             }
             let port = self.settings.lock().unwrap_or_else(|e| e.into_inner()).port;
             self.say(false, reason, port);
@@ -422,13 +520,14 @@ impl Receiving {
 
 async fn serve_tls(
     tcp: TcpStream,
-    peer_port: u16,
+    peer_addr: std::net::SocketAddrV6,
     peer_ip: String,
     acceptor: TlsAcceptor,
     settings: Settings,
     incoming: Arc<Incoming>,
     mut stop_rx: watch::Receiver<bool>,
 ) {
+    let peer_port = peer_addr.port();
     let tls = tokio::select! {
         r = tokio::time::timeout(HANDSHAKE_TIMEOUT, acceptor.accept(tcp)) => match r {
             Ok(Ok(s)) => s,
@@ -489,23 +588,29 @@ async fn serve_tls(
                         break;
                     }
                 };
-                let dict = plist::from_bytes::<PlistValue>(&body)
-                    .ok()
-                    .and_then(|v| v.into_dictionary())
-                    .unwrap_or_default();
-                let sender_record = dict.get("SenderRecordData").and_then(|v| v.as_data());
-                if !identity::allowed(sender_record) {
+                let checked = tokio::task::spawn_blocking(move || {
+                    let dict = plist::from_bytes::<PlistValue>(&body).ok()
+                        .and_then(|v| v.into_dictionary()).unwrap_or_default();
+                    let result = identity::snapshot(dict.get("SenderRecordData").and_then(|v| v.as_data()));
+                    (dict, result)
+                }).await;
+                let Ok((dict, Some(snapshot))) = checked else {
                     let _ = reject(&mut conn, path, 401, "not one of the contacts (Contacts Only)").await;
                     break;
-                }
+                };
                 if path == "/Discover" {
-                    let sc = if identity::is_contact(sender_record) { 200 } else { 100 };
-                    let reply = identity_plist(&settings, Some(sc));
+                    let sc = if snapshot.contact { 200 } else { 100 };
+                    let reply = identity_plist(&settings, Some(sc), snapshot.record);
                     if answer(&mut conn, &reply, false).await.is_err() {
                         break;
                     }
+                    // A successful /Discover confirms reachability, not a listening
+                    // port or identity. Never use a sender-supplied destination.
+                    if peer_addr.ip().is_unicast_link_local() {
+                        let _ = incoming.reverse_hint.send((peer_addr, std::time::Instant::now()));
+                    }
                 } else {
-                    let keep = handle_ask(&mut conn, &dict, &peer_ip, &mut accepted, &settings, &incoming, &mut stop_rx).await;
+                    let keep = handle_ask(&mut conn, &dict, snapshot, &peer_ip, &mut accepted, &settings, &incoming, &mut stop_rx).await;
                     if !keep {
                         break;
                     }
@@ -559,17 +664,17 @@ async fn answer<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
     conn.respond(200, &headers, body).await
 }
 
-fn identity_plist(settings: &Settings, status_code: Option<i64>) -> Vec<u8> {
-    let (name, model, original) = {
+fn identity_plist(settings: &Settings, status_code: Option<i64>, record: Option<Vec<u8>>) -> Vec<u8> {
+    let (name, model, media_mode) = {
         let s = settings.lock().unwrap_or_else(|e| e.into_inner());
-        (s.name.clone(), s.model.clone(), s.original_media)
+        (s.name.clone(), s.model.clone(), s.media_mode)
     };
-    let caps = if original { MEDIA_CAPABILITIES_ORIGINAL } else { MEDIA_CAPABILITIES };
+    let caps = media_mode.capabilities();
     let mut dict = plist::Dictionary::new();
     dict.insert("ReceiverMediaCapabilities".into(), PlistValue::Data(caps.to_vec()));
     dict.insert("ReceiverComputerName".into(), PlistValue::String(name));
     dict.insert("ReceiverModelName".into(), PlistValue::String(model));
-    if let Some(rec) = identity::record() {
+    if let Some(rec) = record {
         dict.insert("ReceiverRecordData".into(), PlistValue::Data(rec));
     }
     if let Some(sc) = status_code {
@@ -583,19 +688,30 @@ fn identity_plist(settings: &Settings, status_code: Option<i64>) -> Vec<u8> {
 async fn handle_ask<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
     conn: &mut Conn<S>,
     ask: &plist::Dictionary,
+    snapshot: identity::Snapshot,
     peer_ip: &str,
     accepted_slot: &mut Option<Arc<Accepted>>,
     settings: &Settings,
     incoming: &Arc<Incoming>,
     stop_rx: &mut watch::Receiver<bool>,
 ) -> bool {
+    // Only replay the acknowledgement on this already-authorized TLS
+    // stream, for an identical request with an explicit transaction ID.
+    if accepted_slot.as_ref().is_some_and(|p|
+        !p.uploading.load(Ordering::Acquire) && !p.cancelled.load(Ordering::Acquire)
+        && p.accepted_request.get() == Some(ask))
+    {
+        let reply = identity_plist(settings, None, snapshot.record);
+        return answer(conn, &reply, false).await.is_ok();
+    }
     let items_len = ask.get("Items").and_then(|v| v.as_array()).map_or(0, |a| a.len());
-    if items_len as u64 > MAX_ARCHIVE_MEMBERS {
+    let files_len = ask.get("Files").and_then(|v| v.as_array()).map_or(0, |a| a.len());
+    if items_len.saturating_add(files_len) as u64 > MAX_ARCHIVE_MEMBERS {
         let _ = reject(conn, "/Ask", 413, &format!("Ask exceeds {MAX_ARCHIVE_MEMBERS}-item limit")).await;
         return false;
     }
 
-    let files: Vec<Announced> = ask
+    let mut files: Vec<Announced> = ask
         .get("Files")
         .and_then(|v| v.as_array())
         .map(|arr| {
@@ -618,19 +734,31 @@ async fn handle_ask<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
         })
         .unwrap_or_default();
 
-    let urls = extract_web_links(ask);
-    let has_links_kind = ask
-        .get("TransferType")
-        .and_then(|v| v.as_dictionary())
-        .is_some_and(|d| d.contains_key("links"));
-    let contact = identity::is_contact(ask.get("SenderRecordData").and_then(|v| v.as_data()));
+    let has_upload = !files.is_empty();
+    let (urls, text) = shared_items(ask, has_upload);
+    if let Some(text) = &text {
+        if text.len() as u64 > MAX_METADATA_BYTES {
+            let _ = reject(conn, "/Ask", 413, "shared text too large").await;
+            return false;
+        }
+        files.push(Announced {
+            name: SHARED_TEXT.into(),
+            size: Some(text.len() as u64),
+            kind: "public.plain-text".into(),
+        });
+    }
+    let contact = snapshot.contact;
     let tid = match ask.get("TransferID") {
         Some(PlistValue::Dictionary(d)) => d.get("id").and_then(|v| v.as_string()).map(str::to_string),
         Some(PlistValue::String(s)) => Some(s.clone()),
         _ => None,
     }
     .unwrap_or_else(|| hex::encode(rand::random::<[u8; 4]>()));
-    let icon = save_preview_icon(ask, &tid);
+    let icon = if let Some(icon) = ask.get("FileIcon").and_then(|v| v.as_data()).filter(|i| i.len() <= MAX_PREVIEW_BYTES) {
+        let mut thumb = plist::Dictionary::new();
+        thumb.insert("FileIcon".into(), PlistValue::Data(icon.to_vec()));
+        tokio::task::spawn_blocking(move || save_preview_icon(&thumb, &tid)).await.unwrap_or_default()
+    } else { String::new() };
 
     let sender_val = ask
         .get("SenderComputerName")
@@ -643,6 +771,11 @@ async fn handle_ask<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
         .map(|s| serde_json::Value::String(s.to_string()))
         .unwrap_or(serde_json::Value::Null);
 
+    if let Some(previous) = accepted_slot.take() {
+        if !previous.links_stored.load(Ordering::Acquire) {
+            incoming.ask_abandoned(&previous);
+        }
+    }
     let waits = settings.lock().unwrap_or_else(|e| e.into_inner()).ask;
     let (acc, rx_opt) = incoming.open(
         sender_val,
@@ -690,43 +823,77 @@ async fn handle_ask<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
         incoming.answered(&acc, "accepted");
     }
 
-    let mut links_stored = false;
-    if has_links_kind || !urls.is_empty() {
+    if has_upload {
+        let (dest, pct) = {
+            let s = settings.lock().unwrap_or_else(|e| e.into_inner());
+            (s.dest.clone(), s.max_receive_percent)
+        };
+        let total = *acc.total.lock().unwrap_or_else(|e| e.into_inner());
+        let admission = tokio::task::spawn_blocking(move || Lease::acquire(&dest, pct, total)).await;
+        let lease = match admission {
+            Ok(Ok(lease)) => lease,
+            Ok(Err(UploadFail::Http(status, why))) => {
+                incoming.failed(&acc, &why);
+                let _ = reject(conn, "/Ask", status, &why).await;
+                return false;
+            }
+            _ => {
+                incoming.failed(&acc, "could not reserve disk space");
+                return false;
+            }
+        };
+        let mut place = acc.lease.lock().unwrap_or_else(|e| e.into_inner());
+        if acc.cancelled.load(Ordering::Acquire) { return false; }
+        *place = Some(lease);
+    }
+    let inline_stored = text.is_some() || !urls.is_empty();
+    if inline_stored {
         let dest = settings.lock().unwrap_or_else(|e| e.into_inner()).dest.clone();
-        let mut stored_links = Vec::new();
-        for url in &urls {
-            match store::store_link(url, &dest) {
-                Ok(name) => {
-                    log::info!("link stored as {name}");
-                    stored_links.push(crate::extract::Stored {
-                        name,
-                        live_photo: None,
-                        mtime: None,
-                        ctime: None,
-                        atime: None,
-                    });
+        if acc.cancelled.load(Ordering::Acquire) { return false; }
+        let canceled = acc.clone();
+        let job = tokio::task::spawn_blocking(move || {
+            let mut stored: Vec<crate::extract::Stored> = Vec::new();
+            let results = text.iter().map(|s| store_shared_text(&dest, s))
+                .chain(urls.iter().map(|url| store::store_link(url, &dest)));
+            for result in results {
+                match result {
+                    Ok(name) => stored.push(crate::extract::Stored {
+                        name, live_photo: None, mtime: None, ctime: None, atime: None,
+                    }),
+                    Err(e) => {
+                        for item in stored { let _ = std::fs::remove_file(dest.join(item.name)); }
+                        return Err(e);
+                    }
                 }
-                Err(e) => {
-                    log::warn!("failed to store link {url}: {e}");
+                if canceled.cancelled.load(Ordering::Acquire) {
+                    for item in stored { let _ = std::fs::remove_file(dest.join(item.name)); }
+                    return Err(io::Error::from(io::ErrorKind::Interrupted));
                 }
             }
-        }
-        if !stored_links.is_empty() {
-            incoming.stored(&acc, &stored_links);
-            links_stored = true;
-            acc.links_stored.store(true, Ordering::Release);
-        }
+            Ok(stored)
+        }).await;
+        let Ok(Ok(stored)) = job else {
+            incoming.failed(&acc, "could not save shared item");
+            let _ = reject(conn, "/Ask", 500, "could not save shared item").await;
+            return false;
+        };
+        incoming.stored(&acc, &stored);
+        acc.links_stored.store(true, Ordering::Release);
     }
 
-    let close_after = links_stored && files.is_empty();
-    let reply = identity_plist(settings, None);
+    if acc.cancelled.load(Ordering::Acquire) { return false; }
+    if ask.contains_key("TransferID") { let _ = acc.accepted_request.set(ask.clone()); }
+    let close_after = inline_stored && !has_upload;
+    let reply = identity_plist(settings, None, snapshot.record);
     if answer(conn, &reply, close_after).await.is_err() {
+        // Not yet in accepted_slot, so the connection's finalizer cannot do it.
+        if !inline_stored { incoming.ask_abandoned(&acc); }
         return false;
     }
     if close_after {
         return false;
     }
-    if urls.is_empty() {
+    if !inline_stored {
         incoming.watch_overdue(acc.clone());
     }
     *accepted_slot = Some(acc);
@@ -760,8 +927,12 @@ impl From<BodyError> for UploadFail {
     }
 }
 
-fn check_rate(started: Instant, transferred: u64, expected: Option<u64>, awaiting: &str, chunks: u64) -> Result<(), UploadFail> {
-    let allowed = INITIAL_READ + Duration::from_secs_f64(transferred as f64 / MIN_READ_BYTES_PER_SECOND);
+fn check_rate(started: Instant, transferred: u64, expected: Option<u64>, awaiting: impl FnOnce() -> String, chunks: u64) -> Result<(), UploadFail> {
+    // Split the aggregate floor between simultaneous disk owners, not
+    // between unbounded connections. Local disk waits are excluded below.
+    let owners = (MAX_CONCURRENT_UPLOADS - upload_slots().available_permits()).max(1);
+    let minimum = MIN_READ_BYTES_PER_SECOND / owners as f64;
+    let allowed = INITIAL_READ + Duration::from_secs_f64(transferred as f64 / minimum);
     let elapsed = started.elapsed();
     if elapsed > allowed {
         let of = expected.map_or_else(String::new, |n| format!(" of {n}"));
@@ -769,11 +940,11 @@ fn check_rate(started: Instant, transferred: u64, expected: Option<u64>, awaitin
             408,
             format!(
                 "request body read timed out, slower than {} bytes/s: {}{} bytes in {:.1} s, then waiting for {} after {} chunks",
-                MIN_READ_BYTES_PER_SECOND as u64,
+                minimum as u64,
                 transferred,
                 of,
                 elapsed.as_secs_f64(),
-                awaiting,
+                awaiting(),
                 chunks
             ),
         ));
@@ -823,10 +994,6 @@ async fn handle_upload<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
         let _ = reject(conn, "/Upload", 415, &format!("unsupported Content-Type {ctype:?}")).await;
         return false;
     }
-    let Ok(_permit) = upload_slots().clone().try_acquire_owned() else {
-        let _ = reject(conn, "/Upload", 503, "too many uploads in progress").await;
-        return false;
-    };
     let tid = names::safe_name(head.header("TransferID").unwrap_or(""), "upload");
     let Some(acc) = incoming.upload_started(accepted_slot.take(), announced_bytes(head), Some(peer_ip.to_string())) else {
         let _ = reject(conn, "/Upload", DECLINED_STATUS, &format!("upload {tid} follows no accepted ask")).await;
@@ -837,17 +1004,30 @@ async fn handle_upload<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
         let s = settings.lock().unwrap_or_else(|e| e.into_inner());
         (s.dest.clone(), s.max_receive_percent, s.preserve_timestamps)
     };
-    let budget = match Budget::new(&dest, max_pct) {
-        Ok(b) => b,
-        Err(e) => {
-            let f: UploadFail = e.into();
-            if let UploadFail::Http(st, msg) = f {
-                incoming.failed(&acc, &msg);
-                let _ = reject(conn, "/Upload", st, &msg).await;
-            }
+    let reserved = acc.lease.lock().unwrap_or_else(|e| e.into_inner()).take();
+    let announced = announced_bytes(head);
+    let prepared = tokio::task::spawn_blocking(move || {
+        let mut lease = match reserved {
+            Some(lease) => lease,
+            None => Lease::acquire(&dest, max_pct, announced)?,
+        };
+        let budget = lease.refresh(max_pct, announced)?;
+        Ok::<_, UploadFail>((lease, budget))
+    }).await;
+    let (lease, budget) = match prepared {
+        Ok(Ok(result)) => result,
+        Ok(Err(UploadFail::Http(st, msg))) => {
+            incoming.failed(&acc, &msg);
+            let _ = reject(conn, "/Upload", st, &msg).await;
+            return false;
+        }
+        _ => {
+            incoming.failed(&acc, "could not reserve disk space");
             return false;
         }
     };
+    let dest = lease.path().to_path_buf();
+    *acc.folder.lock().unwrap_or_else(|e| e.into_inner()) = Some(dest.clone());
     let framing = match http::framing(head, budget.byte_limit) {
         Ok(f) => f,
         Err(e) => {
@@ -870,11 +1050,13 @@ async fn handle_upload<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
         return false;
     }
 
-    let mut extractor = if zipped {
+    let archive = if zipped {
         Extractor::new_zip(&dest, budget.byte_limit, preserve_ts)
     } else {
         Extractor::new(&dest, budget.byte_limit, preserve_ts)
     };
+    let mut extractor = disk::Sink::new(archive, lease);
+    let rx_start = Instant::now();
     let stream_res = stream_upload(conn, framing, budget.byte_limit, &tid, &acc, incoming, &mut extractor, stop_rx).await;
 
     let ended = match stream_res {
@@ -893,33 +1075,37 @@ async fn handle_upload<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
         }
     };
 
-    let stored = match extractor.finish() {
+    let received = rx_start.elapsed();
+    let (bytes, stored) = match extractor.finish(incoming, &acc).await {
         Ok(s) => s,
-        Err(e) => {
-            let UploadFail::Http(st, msg) = e.into() else {
-                return false;
-            };
+        Err(UploadFail::Cancelled) => {
+            incoming.failed(&acc, "cancelled");
+            return false;
+        }
+        Err(UploadFail::Http(st, msg)) => {
             incoming.failed(&acc, &msg);
             let _ = reject(conn, "/Upload", st, &msg).await;
             return false;
         }
     };
 
-    let names_list: Vec<&str> = stored.iter().map(|s| s.name.as_str()).collect();
-    log::info!("upload {tid}: stored {}", names_list.join(", "));
-    if !acc.links_stored.load(Ordering::Acquire) {
-        incoming.stored(&acc, &stored);
-    } else {
-        log::info!("upload {tid}: sidecar file(s) accepted after mixed link ask: {}", names_list.join(", "));
-    }
-
+    let finished = rx_start.elapsed();
     let mut headers = vec![("Content-Length", "0".into())];
     if !ended {
         headers.push(("Connection", "close".into()));
     }
-    if conn.respond(200, &headers, &[]).await.is_err() {
-        return false;
-    }
+    // The archive has committed. Don't hold the peer's response behind
+    // metadata serialization or a slow UI. Failed ACK != a failed save.
+    let acknowledged = tokio::time::timeout(Duration::from_secs(10),
+        conn.respond(200, &headers, &[])).await.is_ok_and(|r| r.is_ok());
+    let ack_ms = (rx_start.elapsed() - finished).as_millis();
+    incoming.stored(&acc, &stored);
+    if !acknowledged { return false; }
+    log::info!(
+        "AirDrop RX bytes={bytes} receive_ms={} finish_ms={} ack_ms={} receive_MiB_s={:.1}",
+        received.as_millis(), (finished - received).as_millis(), ack_ms,
+        bytes as f64 / 1048576.0 / received.as_secs_f64().max(0.000001)
+    );
     ended
 }
 
@@ -947,7 +1133,7 @@ async fn stream_upload<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
     tid: &str,
     acc: &Accepted,
     incoming: &Incoming,
-    extractor: &mut Extractor,
+    extractor: &mut disk::Sink,
     stop_rx: &mut watch::Receiver<bool>,
 ) -> Result<bool, UploadFail> {
     let started = Instant::now();
@@ -958,10 +1144,8 @@ async fn stream_upload<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
             let mut left = expected;
             while left > 0 {
                 if conn.buffered().is_empty() {
-                    let complete = extractor.complete();
-                    let idle = if complete { END_MARKER_WAIT } else { READ_IDLE_TIMEOUT };
-                    let awaiting = format!("the last {left} of {expected} bytes");
-                    match fill_or_abort(conn, idle, acc, stop_rx).await {
+                    let (read, complete, idle) = extractor.boundary(conn, END_MARKER_WAIT, incoming, acc, stop_rx).await?;
+                    match read {
                         Ok(0) => {
                             if complete {
                                 log::info!("upload {tid}: {transferred} bytes received, a complete archive with no end marker");
@@ -978,7 +1162,7 @@ async fn stream_upload<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
                             }
                             return Err(UploadFail::Http(
                                 408,
-                                format!("upload {tid}: {}", stall_report(started, idle, transferred, Some(expected), &awaiting, 0)),
+                                format!("upload {tid}: {}", stall_report(started, idle, transferred, Some(expected), &format!("the last {left} of {expected} bytes"), 0)),
                             ));
                         }
                         Err(e) => return Err(UploadFail::Http(400, e.to_string())),
@@ -986,11 +1170,10 @@ async fn stream_upload<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
                 }
                 let take = (left as usize).min(conn.buffered().len());
                 transferred += take as u64;
-                check_rate(started, transferred, Some(expected), &format!("the last {left} of {expected} bytes"), 0)?;
-                extractor.feed(&conn.buffered()[..take])?;
+                check_rate(extractor.network_start(started), transferred, Some(expected), || format!("the last {left} of {expected} bytes"), 0)?;
+                extractor.feed(&conn.buffered()[..take], incoming, acc).await?;
                 conn.consume(take);
                 left -= take as u64;
-                incoming.progress(acc, extractor.decoded());
             }
             log::info!("upload {tid}: {transferred} bytes received");
             Ok(true)
@@ -999,8 +1182,6 @@ async fn stream_upload<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
             let mut wire_total: u64 = 0;
             let mut chunks: u64 = 0;
             loop {
-                let complete = chunks > 0 && extractor.complete();
-                let hdr_idle = if complete { COMPLETE_CHUNK_WAIT } else { READ_IDLE_TIMEOUT };
                 let line = loop {
                     if let Some(i) = conn.buffered().iter().position(|&b| b == b'\n') {
                         if i + 1 > MAX_CHUNK_LINE_BYTES {
@@ -1013,7 +1194,8 @@ async fn stream_upload<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
                     if conn.buffered().len() > MAX_CHUNK_LINE_BYTES {
                         return Err(UploadFail::Http(400, "invalid or overlong chunk-size line".into()));
                     }
-                    match fill_or_abort(conn, hdr_idle, acc, stop_rx).await {
+                    let (read, complete, hdr_idle) = extractor.boundary(conn, COMPLETE_CHUNK_WAIT, incoming, acc, stop_rx).await?;
+                    match read {
                         Ok(0) => {
                             if !conn.buffered().is_empty() {
                                 return Err(UploadFail::Http(400, "invalid or overlong chunk-size line".into()));
@@ -1040,7 +1222,7 @@ async fn stream_upload<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
                     }
                 };
                 transferred += line.len() as u64;
-                check_rate(started, transferred, None, "a chunk header", chunks)?;
+                check_rate(extractor.network_start(started), transferred, None, || "a chunk header".into(), chunks)?;
                 let size = http::chunk_size(&line)?;
                 if size == 0 {
                     tokio::select! {
@@ -1056,12 +1238,11 @@ async fn stream_upload<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
                     log::info!("upload {tid}: {wire_total} bytes received");
                     return Ok(true);
                 }
-                if wire_total + size > limit {
+                if size > limit.saturating_sub(wire_total) {
                     return Err(UploadFail::Http(413, format!("request body exceeds {limit}-byte limit")));
                 }
                 let mut left = size;
                 while left > 0 {
-                    let awaiting = format!("the last {left} of {size} bytes");
                     if conn.buffered().is_empty() {
                         match fill_or_abort(conn, READ_IDLE_TIMEOUT, acc, stop_rx).await {
                             Ok(0) => return Err(UploadFail::Http(400, "truncated chunk data".into())),
@@ -1070,7 +1251,7 @@ async fn stream_upload<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
                             Err(e) if e.kind() == io::ErrorKind::TimedOut => {
                                 return Err(UploadFail::Http(
                                     408,
-                                    format!("upload {tid}: {}", stall_report(started, READ_IDLE_TIMEOUT, transferred, None, &awaiting, chunks)),
+                                    format!("upload {tid}: {}", stall_report(started, READ_IDLE_TIMEOUT, transferred, None, &format!("the last {left} of {size} bytes"), chunks)),
                                 ));
                             }
                             Err(e) => return Err(UploadFail::Http(400, e.to_string())),
@@ -1079,11 +1260,10 @@ async fn stream_upload<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
                     let take = (left as usize).min(conn.buffered().len());
                     transferred += take as u64;
                     wire_total += take as u64;
-                    check_rate(started, transferred, None, &awaiting, chunks)?;
-                    extractor.feed(&conn.buffered()[..take])?;
+                    check_rate(extractor.network_start(started), transferred, None, || format!("the last {left} of {size} bytes"), chunks)?;
+                    extractor.feed(&conn.buffered()[..take], incoming, acc).await?;
                     conn.consume(take);
                     left -= take as u64;
-                    incoming.progress(acc, extractor.decoded());
                 }
                 tokio::select! {
                     r = conn.chunk_end(READ_IDLE_TIMEOUT) => r?,
@@ -1101,6 +1281,155 @@ mod tests {
     use super::*;
 
     #[test]
+    fn shared_items_distinguish_captions_from_url_batches() {
+        let classify = |items| {
+            let mut ask = plist::Dictionary::new();
+            ask.insert("Items".into(), PlistValue::Array(items));
+            shared_items(&ask, false)
+        };
+        let url = "https://example.org/a(b)";
+        let link = PlistValue::String(url.into());
+        assert_eq!(classify(vec![link.clone(), link.clone()]), (vec![url.to_string()], None));
+        assert_eq!(classify(vec![PlistValue::String("标题".into()), link]),
+            (vec![], Some(format!("标题\n{url}"))));
+        let mut dict = plist::Dictionary::new();
+        dict.insert("type".into(), PlistValue::String("public.text".into()));
+        dict.insert("value".into(), PlistValue::String(format!("{url} 说明")));
+        assert_eq!(classify(vec![PlistValue::Dictionary(dict)]), (vec![], Some(format!("{url} 说明"))));
+    }
+
+    #[tokio::test]
+    async fn repeated_ask_on_same_connection_does_not_prompt_again() {
+        let (inc, events) = crate::engine::tests::incoming();
+        let (_client, server) = tokio::io::duplex(65536);
+        let (_tx, mut stop) = watch::channel(false);
+        let mut conn = Conn::new(server);
+        let mut slot = None;
+        let mut ask = plist::Dictionary::new();
+        ask.insert("TransferID".into(), PlistValue::String("test".into()));
+        for _ in 0..2 {
+            assert!(handle_ask(&mut conn, &ask, identity::Snapshot::default(), "::1",
+                &mut slot, &inc.settings, &inc, &mut stop).await);
+        }
+        let a = slot.unwrap();
+        assert!(inc.cancel(&a.key));
+        let log = String::from_utf8(events.lock().unwrap().clone()).unwrap();
+        assert_eq!(log.matches("\"event\":\"asked\"").count(), 1);
+        assert!(!inc.busy());
+    }
+
+    #[tokio::test]
+    async fn bounded_pipelines_interoperate_with_a_fragmented_peer() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let dir = std::env::temp_dir().join(format!("nd-pipe-{}", uuid::Uuid::new_v4()));
+        let out = dir.join("out");
+        std::fs::create_dir_all(&out).unwrap();
+        let src = dir.join("mixed.bin");
+        let mut plain = vec![0u8; 1024 * 1024 + 33];
+        let mut seed = 41u32;
+        for byte in &mut plain[..800_000] {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            *byte = seed as u8;
+        }
+        std::fs::write(&src, &plain).unwrap();
+        for (flags, content, end) in [(0, "application/x-dvzip", true),
+                                      (4, "application/zip", true),
+                                      (0, "application/x-dvzip", false)] {
+            let mut wire = crate::sender::tests::fixture(src.to_string_lossy().into_owned(), flags).await;
+            if !end { wire.truncate(wire.len() - 5); }
+            let (inc, _) = crate::engine::tests::incoming();
+            inc.settings.lock().unwrap().dest = out.clone();
+            let head = Head { first: "POST".into(), second: "/Upload".into(), headers: vec![
+                ("Content-Type".into(), content.into()),
+                ("Transfer-Encoding".into(), "chunked".into()),
+                ("TotalBytes".into(), plain.len().to_string()),
+            ] };
+            let (mut client, server) = tokio::io::duplex(4093);
+            let (_tx, mut rx) = watch::channel(false);
+            let peer = async move {
+                client.write_all(&wire).await.unwrap();
+                let mut response = Vec::new();
+                client.read_to_end(&mut response).await.unwrap();
+                assert!(response.starts_with(b"HTTP/1.1 200"));
+            };
+            let server = async {
+                let mut conn = Conn::new(server);
+                let keep = handle_upload(&mut conn, &head, &mut None, "::1", &inc.settings, &inc, &mut rx).await;
+                assert_eq!(keep, end);
+            };
+            tokio::time::timeout(Duration::from_secs(15), async { tokio::join!(peer, server); })
+                .await.unwrap();
+            assert!(!inc.busy());
+            assert_eq!(std::fs::read(out.join("mixed.bin")).unwrap(), plain);
+            std::fs::remove_file(out.join("mixed.bin")).unwrap();
+        }
+        std::fs::remove_file(src).unwrap();
+        std::fs::remove_dir(out).unwrap();
+        std::fs::remove_dir(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn mixed_text_items_are_saved_verbatim() {
+        let (inc, _) = crate::engine::tests::incoming();
+        let dir = std::env::temp_dir().join(format!("nd-items-{}", rand::random::<u64>()));
+        std::fs::create_dir(&dir).unwrap();
+        inc.settings.lock().unwrap().dest = dir.clone();
+        let original = "  标题\r\nhttps://example.com/a\r\n后记  ";
+        for _ in 0..2 {
+            let (_client, server) = tokio::io::duplex(65536);
+            let (_tx, mut rx) = watch::channel(false);
+            let mut slot = None;
+            let mut ask = plist::Dictionary::new();
+            ask.insert("Items".into(), PlistValue::Array(vec![PlistValue::String(original.into())]));
+            assert!(!handle_ask(&mut Conn::new(server), &ask, identity::Snapshot::default(), "::1", &mut slot,
+                &inc.settings, &inc, &mut rx).await);
+            assert!(slot.is_none() && !inc.busy());
+        }
+        let files: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().path()).collect();
+        assert_eq!(files.len(), 2);
+        for path in files {
+            assert_eq!(path.extension().unwrap(), "txt");
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+            std::fs::remove_file(path).unwrap();
+        }
+        std::fs::remove_dir(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn failed_inline_write_ends_offer_without_success() {
+        let (inc, buf) = crate::engine::tests::incoming();
+        inc.settings.lock().unwrap().dest = std::env::temp_dir().join(format!("missing-{}", rand::random::<u64>()));
+        let (_client, server) = tokio::io::duplex(65536);
+        let (_tx, mut rx) = watch::channel(false);
+        let mut slot = None;
+        let mut ask = plist::Dictionary::new();
+        ask.insert("Items".into(), PlistValue::Array(vec![PlistValue::String("see https://example.org/".into())]));
+        assert!(!handle_ask(&mut Conn::new(server), &ask, identity::Snapshot::default(), "::1", &mut slot,
+            &inc.settings, &inc, &mut rx).await);
+        assert!(slot.is_none() && !inc.busy());
+        let events = String::from_utf8(buf.lock().unwrap().clone()).unwrap();
+        assert!(events.contains("could not save shared item"));
+        assert!(!events.contains("\"stored\""));
+    }
+
+    #[tokio::test]
+    async fn dropped_ask_reply_ends_accepted_request() {
+        use crate::engine::tests::{incoming, lost_reasons};
+        let (inc, buf) = incoming();
+        let (client, server) = tokio::io::duplex(2048);
+        drop(client);
+        let (_tx, mut rx) = watch::channel(false);
+        let mut slot = None;
+        let mut conn = Conn::new(server);
+        assert!(!handle_ask(&mut conn, &plist::Dictionary::new(), identity::Snapshot::default(), "::1", &mut slot,
+            &inc.settings, &inc, &mut rx).await);
+        assert!(slot.is_none() && !inc.busy());
+        assert_eq!(lost_reasons(&buf), ["connection lost before upload"]);
+    }
+
+    #[test]
     fn original_media_capabilities_are_version_3() {
         let v: serde_json::Value = serde_json::from_slice(MEDIA_CAPABILITIES_ORIGINAL).unwrap();
         assert_eq!(v["Version"], 3);
@@ -1112,5 +1441,22 @@ mod tests {
             .any(|s| s == "public.heic"));
         let plain: serde_json::Value = serde_json::from_slice(MEDIA_CAPABILITIES).unwrap();
         assert_eq!(plain, serde_json::json!({"Version": 1}));
+    }
+
+    #[test]
+    fn split_media_capabilities_keeps_hevc_without_heif_or_live_photo() {
+        assert_eq!(MediaMode::parse("original"), MediaMode::Original);
+        assert_eq!(MediaMode::parse("split"), MediaMode::Split);
+        assert_eq!(MediaMode::parse("SPLIT"), MediaMode::Split);
+        assert_eq!(MediaMode::parse("compatible"), MediaMode::Compatible);
+        assert_eq!(MediaMode::parse(""), MediaMode::Compatible);
+        assert_eq!(MediaMode::parse("unknown"), MediaMode::Compatible);
+
+        let split: serde_json::Value = serde_json::from_slice(MediaMode::Split.capabilities()).unwrap();
+        assert_eq!(split["Version"], 3);
+        assert_eq!(split["SupportsAdjustmentBaseResources"], true);
+        assert!(split["Codecs"]["CodecSupport"]["VTCodecSupportDict"]["hvc1"].is_object());
+        assert!(split.get("ContainerFormats").is_none());
+        assert!(split.get("Vendor").is_none());
     }
 }

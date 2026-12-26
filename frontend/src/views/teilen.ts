@@ -164,17 +164,48 @@ function phoneCard(hs: HotspotSettings, ad: AirdropStatus, cards: number): HTMLE
     autocomplete: 'off',
     class: cls.input,
   }) as HTMLInputElement;
-  // Diagnosis: what the radio, the engine and the hardware report.
-  const diagOut = h('div', { class: 'space-y-2' });
-  const diagBtn = h('button', { type: 'button', class: cls.ghost }, ...label('Diagnose', 'alert')) as HTMLButtonElement;
+  // Test: search for real (both channels take ~20 s), then say in plain words
+  // what works and what does not; the full report is there to pass on.
+  const TEST_SECONDS = 30;
+  const diagOut = h('div', { class: 'space-y-3' });
+  const testState = statusLine('p');
+  const diagBtn = h('button', { type: 'button', class: cls.ghost }, ...label('AirDrop testen', 'airdrop')) as HTMLButtonElement;
   diagBtn.addEventListener('click', () =>
     void busy(diagBtn, async () => {
+      diagOut.replaceChildren();
       try {
+        await api.airdropLook(true);
+        for (let left = TEST_SECONDS; left > 0 && diagBtn.isConnected; left--) {
+          const a = await api.getAirdrop();
+          if (!a.enabled || a.state === 'error' || a.state === 'off') break;
+          if (a.peers.length > 0) {
+            testState.show(`Gefunden: ${a.peers.map((p) => p.name || '?').join(', ')}`, 'success');
+            break;
+          }
+          testState.show(`Suche läuft, noch ${left} s – iPhone entsperrt daneben halten …`);
+          await new Promise((r) => window.setTimeout(r, 1000));
+        }
         const d = await api.airdropDiagnose();
+        testState.show('');
         const text = JSON.stringify(d, null, 2);
         const blob = new Blob([text], { type: 'application/json' });
         diagOut.replaceChildren(
-          h('pre', { class: 'max-h-72 overflow-auto rounded-xl bg-black/40 p-3 text-xs text-slate-300 whitespace-pre-wrap break-all' }, text),
+          h(
+            'ul',
+            { class: 'space-y-1.5' },
+            ...d.findings.map((f) => {
+              const line = statusLine('span');
+              line.removeAttribute('role');
+              line.show(f.text, f.tone);
+              return h('li', { class: 'text-pretty' }, line);
+            }),
+          ),
+          h(
+            'details',
+            { class: 'text-sm' },
+            h('summary', { class: 'min-h-11 content-center cursor-pointer text-slate-300' }, 'Technischer Bericht'),
+            h('pre', { class: 'max-h-72 overflow-auto rounded-xl bg-black/40 p-3 text-xs text-slate-300 whitespace-pre-wrap break-all' }, text),
+          ),
           h(
             'a',
             { class: cls.ghost, href: URL.createObjectURL(blob), download: `airdrop-diagnose-${new Date().toISOString().slice(0, 16)}.json` },
@@ -182,7 +213,9 @@ function phoneCard(hs: HotspotSettings, ad: AirdropStatus, cards: number): HTMLE
           ),
         );
       } catch (e) {
-        diagOut.replaceChildren(h('p', { class: 'text-sm text-red-400' }, e instanceof Error ? e.message : 'Fehler'));
+        testState.show(e instanceof Error ? e.message : 'Fehler', 'error');
+      } finally {
+        void api.airdropLook(false).catch(() => {});
       }
     }),
   );
@@ -201,8 +234,8 @@ function phoneCard(hs: HotspotSettings, ad: AirdropStatus, cards: number): HTMLE
     h(
       'div',
       { class: 'space-y-2' },
-      h('p', { class: cls.muted + ' text-pretty' }, 'Klappt es nicht? Die Diagnose zeigt, was Funk, Bluetooth und WLAN-Karte melden – den Bericht kannst du speichern und weitergeben.'),
-      diagBtn,
+      h('p', { class: cls.muted + ' text-pretty' }, 'Vor der Feier ausprobieren: iPhone entsperren, AirDrop auf „Für alle (10 Minuten)“ stellen und neben die Box halten. Der Test sucht bis zu 30 Sekunden auf beiden AirDrop-Kanälen.'),
+      h('div', { class: 'flex flex-wrap items-center gap-3' }, diagBtn, testState),
       diagOut,
     ),
     h(
@@ -381,6 +414,7 @@ export async function renderShare(app: HTMLElement): Promise<void> {
           message: '',
           bluetooth: null,
           looking: false,
+          unwilling: 0,
           peers: [],
           send: null,
         }),

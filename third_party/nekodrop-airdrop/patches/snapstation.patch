@@ -1,8 +1,7 @@
 diff --git upstream/nekodrop-airdrop/Cargo.toml nekodrop-airdrop/crates/nekodrop-airdrop/Cargo.toml
-index 1ae5754..b5a1b49 100644
 --- upstream/nekodrop-airdrop/Cargo.toml
 +++ nekodrop-airdrop/crates/nekodrop-airdrop/Cargo.toml
-@@ -29,6 +29,9 @@ socket2 = { version = "0.5", features = ["all"] }
+@@ -31,6 +31,9 @@
  log = "0.4"
  libc = "0.2"
  
@@ -13,7 +12,6 @@ index 1ae5754..b5a1b49 100644
  windows = { version = "0.58", features = [
      "Devices_Bluetooth",
 diff --git upstream/nekodrop-airdrop/src/beacon.rs nekodrop-airdrop/crates/nekodrop-airdrop/src/beacon.rs
-index b0299b0..2a89ffc 100644
 --- upstream/nekodrop-airdrop/src/beacon.rs
 +++ nekodrop-airdrop/crates/nekodrop-airdrop/src/beacon.rs
 @@ -1,7 +1,8 @@
@@ -27,8 +25,39 @@ index b0299b0..2a89ffc 100644
  //!
  //! One publisher serves the whole process. Users take a handle with a role:
  //! "looking" (the send window is open) or "standby" (receiving). `repulse`
-@@ -255,10 +256,157 @@ fn start(hashes: &Option<String>) -> Result<Box<dyn Publisher>, String> {
-     win::start(hashes).map(|w| Box::new(w) as Box<dyn Publisher>)
+@@ -189,10 +190,10 @@
+     }
+ }
+ 
+-#[cfg(any(windows, test))]
++#[cfg(any(windows, target_os = "linux", test))]
+ const MAX_RECENT_NONCES: usize = 4;
+ 
+-#[cfg(any(windows, test))]
++#[cfg(any(windows, target_os = "linux", test))]
+ fn record_recent_nonce(recent: &mut Vec<[u8; 2]>, nonce: [u8; 2]) {
+     recent.push(nonce);
+     if recent.len() > MAX_RECENT_NONCES {
+@@ -200,7 +201,7 @@
+     }
+ }
+ 
+-#[cfg(any(windows, test))]
++#[cfg(any(windows, target_os = "linux", test))]
+ fn pick_epoch_nonce(
+     reserved: &[[u8; 2]],
+     recent: &[[u8; 2]],
+@@ -215,7 +216,7 @@
+ }
+ 
+ /// Type 5 (AirDrop): eight zeros, version 1, four two-byte slots and a zero.
+-#[cfg(any(windows, test))]
++#[cfg(any(windows, target_os = "linux", test))]
+ fn payload_with_nonce(hashes: &Option<String>, recent: &[[u8; 2]]) -> (Vec<u8>, Option<[u8; 2]>) {
+     let mut h = [0u8; 8];
+     let next_nonce = match hashes.as_deref().and_then(|x| hex::decode(x).ok()).filter(|v| v.len() == 8) {
+@@ -357,12 +358,169 @@
+     win::start(hashes, recent_nonces)
  }
  
 -#[cfg(not(windows))]
@@ -40,13 +69,15 @@ index b0299b0..2a89ffc 100644
 +mod bluez {
 +    use super::*;
 +    use std::collections::HashMap;
-+    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
++    use std::sync::atomic::AtomicU32;
++    use std::sync::Arc;
 +    use zbus::blocking::{connection, Connection, Proxy};
 +    use zbus::zvariant::{ObjectPath, OwnedObjectPath, OwnedValue, Value};
 +
 +    /// How often the beacon goes out (BlueZ takes milliseconds; legacy
 +    /// non-connectable advertising may not go below 100 ms on older controllers).
 +    const INTERVAL_MS: u32 = 100;
++    const APPLE_COMPANY_ID: u16 = 0x004C;
 +    const MANAGER: &str = "org.bluez.LEAdvertisingManager1";
 +    static NEXT: AtomicU32 = AtomicU32::new(1);
 +
@@ -123,11 +154,11 @@ index b0299b0..2a89ffc 100644
 +        found.into_iter().next().map(|(_, p)| p).ok_or_else(|| "no Bluetooth adapter that can advertise".to_string())
 +    }
 +
-+    pub fn start(hashes: &Option<String>) -> Result<Bluez, String> {
++    pub fn start(data: Vec<u8>) -> Result<Bluez, String> {
 +        let alive = Arc::new(AtomicBool::new(false));
 +        let path = format!("/org/nekodrop/airdrop/beacon{}", NEXT.fetch_add(1, Ordering::Relaxed));
 +        let path = OwnedObjectPath::try_from(path).map_err(|e| e.to_string())?;
-+        let advert = Advert { data: payload(hashes), alive: alive.clone() };
++        let advert = Advert { data, alive: alive.clone() };
 +        let conn = connection::Builder::system()
 +            .and_then(|b| b.serve_at(path.as_str(), advert))
 +            .and_then(|b| b.build())
@@ -168,30 +199,39 @@ index b0299b0..2a89ffc 100644
 +        #[test]
 +        fn the_advertisement_fits_a_legacy_packet() {
 +            // length, type 0xFF, company id, payload
-+            let ad = 1 + 1 + 2 + payload(&None).len();
++            let ad = 1 + 1 + 2 + payload_with_nonce(&None, &[]).0.len();
 +            assert!(ad <= 31, "{ad} bytes");
 +        }
 +    }
 +}
 +
 +#[cfg(target_os = "linux")]
-+fn start(hashes: &Option<String>) -> Result<Box<dyn Publisher>, String> {
-+    bluez::start(hashes).map(|b| Box::new(b) as Box<dyn Publisher>)
++fn start(
++    hashes: &Option<String>,
++    recent_nonces: &mut Vec<[u8; 2]>,
++) -> Result<Box<dyn Publisher>, String> {
++    let (bytes, nonce) = payload_with_nonce(hashes, recent_nonces);
++    let b = bluez::start(bytes)?;
++    if let Some(nonce) = nonce {
++        record_recent_nonce(recent_nonces, nonce);
++    }
++    Ok(Box::new(b))
 +}
 +
 +#[cfg(not(any(windows, target_os = "linux")))]
- fn start(hashes: &Option<String>) -> Result<Box<dyn Publisher>, String> {
-     let _ = payload(hashes);
+ fn start(
+     _hashes: &Option<String>,
+     _recent_nonces: &mut Vec<[u8; 2]>,
+ ) -> Result<Box<dyn Publisher>, String> {
 -    Err("Bluetooth advertising needs Windows".into())
 +    Err("Bluetooth advertising needs Windows or Linux with BlueZ".into())
  }
  
- fn run(rx: Receiver<Cmd>, ready: Sender<String>, looking: bool, standby_s: u64, hashes: Option<String>) {
+ fn pulse_needed(requested_epoch: u64, current_epoch: u64) -> bool {
 diff --git upstream/nekodrop-airdrop/src/cli.rs nekodrop-airdrop/crates/nekodrop-airdrop/src/cli.rs
-index 869b4ae..214d1b1 100644
 --- upstream/nekodrop-airdrop/src/cli.rs
 +++ nekodrop-airdrop/crates/nekodrop-airdrop/src/cli.rs
-@@ -37,6 +37,8 @@ struct Args {
+@@ -37,6 +37,8 @@
      loopback: bool,
      peers: HashMap<String, (Ipv6Addr, u16)>,
      trace: bool,
@@ -200,7 +240,7 @@ index 869b4ae..214d1b1 100644
  }
  
  fn default_host_name() -> String {
-@@ -88,6 +90,7 @@ fn parse_args(raw_args: &[String]) -> Result<ParseOutcome, String> {
+@@ -92,6 +94,7 @@
      let mut loopback = false;
      let mut peers = HashMap::new();
      let mut trace = false;
@@ -208,7 +248,7 @@ index 869b4ae..214d1b1 100644
  
      let mut it = raw_args.iter();
      while let Some(arg) = it.next() {
-@@ -121,9 +124,10 @@ fn parse_args(raw_args: &[String]) -> Result<ParseOutcome, String> {
+@@ -125,9 +128,10 @@
                  peers.insert(k, v);
              }
              "--trace" => trace = true,
@@ -220,7 +260,7 @@ index 869b4ae..214d1b1 100644
                  );
                  return Ok(ParseOutcome::Help);
              }
-@@ -145,6 +149,7 @@ fn parse_args(raw_args: &[String]) -> Result<ParseOutcome, String> {
+@@ -149,6 +153,7 @@
          loopback,
          peers,
          trace,
@@ -228,15 +268,15 @@ index 869b4ae..214d1b1 100644
      }))
  }
  
-@@ -301,6 +306,7 @@ async fn run_async(raw_args: Vec<String>) -> ExitCode {
+@@ -363,6 +368,7 @@
          let scope_cell = scope_cell.clone();
          let iface = args.iface.clone();
          let loopback = args.loopback;
 +        let send_only = args.send_only;
          tokio::spawn(async move {
-             let mut current: Option<(u32, Ipv6Addr)> = None;
-             let mut next_bind = Instant::now();
-@@ -332,7 +338,7 @@ async fn run_async(raw_args: Vec<String>) -> ExitCode {
+             let subscription = (!loopback).then(netif::subscribe).flatten();
+             let mut last_tick = std::time::SystemTime::now();
+@@ -403,7 +409,7 @@
                  }
                  if let Some((idx, addr)) = found {
                      let is_active = receiving.lock().await.active();
@@ -246,10 +286,9 @@ index 869b4ae..214d1b1 100644
                          receiving.lock().await.start(idx, addr);
                      }
 diff --git upstream/nekodrop-transfer/Cargo.toml nekodrop-airdrop/crates/nekodrop-transfer/Cargo.toml
-index 769ab96..309544b 100644
 --- upstream/nekodrop-transfer/Cargo.toml
 +++ nekodrop-airdrop/crates/nekodrop-transfer/Cargo.toml
-@@ -17,7 +17,3 @@ libc = "0.2"
+@@ -18,7 +18,3 @@
  
  [target.'cfg(windows)'.dependencies]
  windows-sys.workspace = true

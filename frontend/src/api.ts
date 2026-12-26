@@ -195,6 +195,11 @@ export interface AirdropSend {
   reason: string;
 }
 
+export interface AirdropFinding {
+  tone: 'success' | 'warning' | 'error' | 'info';
+  text: string;
+}
+
 export interface AirdropStatus {
   available: boolean;
   enabled: boolean;
@@ -204,6 +209,8 @@ export interface AirdropStatus {
   /** Whether iPhones get woken up via Bluetooth; null = not known yet. */
   bluetooth: boolean | null;
   looking: boolean;
+  /** Devices nearby that take AirDrop from contacts only. */
+  unwilling: number;
   peers: AirdropPeer[];
   send: AirdropSend | null;
 }
@@ -597,7 +604,7 @@ export const api = {
   ejectDrive: (device: string) => request<{ ok: boolean }>('/api/drives/eject', json('POST', { device })),
 
   hotspotArrivals: () => request<{ arrivals: HotspotArrival[] }>('/api/hotspot/arrivals'),
-  airdropDiagnose: () => request<Record<string, unknown>>('/api/airdrop/diagnose'),
+  airdropDiagnose: () => request<{ findings: AirdropFinding[] } & Record<string, unknown>>('/api/airdrop/diagnose'),
 
   // Network (WiFi cards)
   wifi: () => request<WifiOverview>('/api/network/wifi'),

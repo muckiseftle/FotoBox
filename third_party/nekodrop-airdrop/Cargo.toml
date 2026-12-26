@@ -3,7 +3,7 @@
 # never linked into SnapStation (MIT OR Apache-2.0). See UPSTREAM.md.
 [workspace]
 resolver = "2"
-members = ["crates/nekodrop-airdrop", "crates/nekodrop-transfer"]
+members = ["crates/nekodrop-airdrop", "crates/nekodrop-appleid-tpm", "crates/nekodrop-transfer"]
 
 [workspace.package]
 version = "0.1.0"

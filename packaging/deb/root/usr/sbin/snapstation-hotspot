@@ -92,10 +92,11 @@ start_airdrop() { # Karte (leer = der Funk nimmt die erste)
     fi
 }
 
-# WLAN-Karten mit Zustand: "gerät:zustand:verbindung" je Zeile.
+# WLAN-Karten mit Zustand: "gerät:zustand:verbindung" je Zeile. Die
+# Hilfsschnittstellen des AirDrop-Funks sind keine eigenen Karten.
 wifi_devices() {
     nmcli -t -f DEVICE,TYPE,STATE,CONNECTION device status 2>/dev/null |
-        awk -F: '$2 == "wifi" { print $1 ":" $3 ":" $4 }'
+        awk -F: '$2 == "wifi" && $1 !~ /^(awdlibss0|awdl0|mon0)$/ { print $1 ":" $3 ":" $4 }'
 }
 
 # Karte wählen: die gewünschte, sonst eine, die nicht als WLAN-Client

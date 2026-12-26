@@ -17,6 +17,9 @@ Das Frontend wird nach `crates/snap-web/assets` gebaut und per `rust-embed` eing
   Root-Helfer schaltet exklusiv zwischen Hotspot und AirDrop um (`"airdrop": true` in
   `hotspot.json`). `airdrop.rs` startet die Engine (`SNAP_AIRDROP_ENGINE`) als Kindprozess,
   spricht JSON-Zeilen mit ihr; `/api/airdrop*` nur für localhost (Kiosk) oder Admin.
+  Kanal: `radio` startet nach Land (EU 44, sonst teils 149); hört die Suche niemanden, legt der
+  Server `airdrop-hop` an und der Funk wechselt. `awdlibss0`/`awdl0`/`mon0` sind Hilfsschnittstellen,
+  keine WLAN-Karten. filin-Zustand (127.0.0.1:9930) liest `airdrop.rs` für Suche und Diagnose.
 - `third_party/` ist **GPL-Fremdcode** (NekoDrop-Engine GPL-2.0, filin GPL-3.0) mit eigenen
   Workspaces. Nie als Abhängigkeit in SnapStation-Crates einbinden; Änderungen in der
   jeweiligen `UPSTREAM.md` und bei der Engine in `patches/snapstation.patch` festhalten.

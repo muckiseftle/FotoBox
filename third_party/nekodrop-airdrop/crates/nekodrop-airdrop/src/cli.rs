@@ -67,8 +67,12 @@ fn parse_fixed_peer(text: &str) -> Result<(String, (Ipv6Addr, u16)), String> {
         .rsplit_once(':')
         .ok_or_else(|| "\"[address]:port\"".to_string())?;
     let clean = addr_part.trim_start_matches('[').trim_end_matches(']');
-    let addr: Ipv6Addr = clean.parse().map_err(|_| "\"[address]:port\"".to_string())?;
-    let port: u16 = port_part.parse().map_err(|_| "\"[address]:port\"".to_string())?;
+    let addr: Ipv6Addr = clean
+        .parse()
+        .map_err(|_| "\"[address]:port\"".to_string())?;
+    let port: u16 = port_part
+        .parse()
+        .map_err(|_| "\"[address]:port\"".to_string())?;
     Ok((format!("{text}.fixed"), (addr, port)))
 }
 
@@ -162,12 +166,42 @@ fn find_link(loopback: bool, alias: &str) -> Option<(u32, Ipv6Addr)> {
     Some((idx, addr))
 }
 
+// During a hot address rotation Windows can return no link-local address for
+// a single poll. Do not send a goodbye or close an /Ask on that one sample.
+// A real index/address change is still handled immediately.
+type Link = (u32, Ipv6Addr);
+fn observed_link(current: Option<Link>, found: Option<Link>, missing: &mut bool) -> Option<Link> {
+    let first_miss = found.is_none() && !*missing;
+    *missing = found.is_none();
+    if first_miss {
+        current
+    } else {
+        found
+    }
+}
+
+#[test]
+fn single_missing_poll_does_not_drop_a_live_receiver() {
+    let a = Some((2, Ipv6Addr::LOCALHOST));
+    let b = Some((3, Ipv6Addr::LOCALHOST));
+    let mut missing = false;
+    assert_eq!(observed_link(None, a, &mut missing), a);
+    assert_eq!(observed_link(a, None, &mut missing), a);
+    assert_eq!(observed_link(a, b, &mut missing), b);
+    assert_eq!(observed_link(b, None, &mut missing), b);
+    assert_eq!(observed_link(b, None, &mut missing), None);
+    assert_eq!(observed_link(None, b, &mut missing), b);
+}
+
 fn apply_set(cmd: &Map<String, Value>, settings: &Settings, events: &Events) {
     let mut refused = Map::new();
     let pub_val = {
         let mut s = settings.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(v) = cmd.get("name") {
-            let raw = v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string());
+            let raw = v
+                .as_str()
+                .map(str::to_string)
+                .unwrap_or_else(|| v.to_string());
             match valid_name(raw.trim()) {
                 Ok(n) => s.name = n,
                 Err(e) => {
@@ -176,7 +210,10 @@ fn apply_set(cmd: &Map<String, Value>, settings: &Settings, events: &Events) {
             }
         }
         if let Some(v) = cmd.get("folder") {
-            let raw = v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string());
+            let raw = v
+                .as_str()
+                .map(str::to_string)
+                .unwrap_or_else(|| v.to_string());
             match valid_dir(&raw) {
                 Ok(d) => s.dest = d,
                 Err(e) => {
@@ -215,7 +252,9 @@ pub fn run_from_args(raw_args: Vec<String>) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    rt.block_on(run_async(raw_args))
+    let code = rt.block_on(run_async(raw_args));
+    log::logger().flush();
+    code
 }
 
 async fn run_async(raw_args: Vec<String>) -> ExitCode {
@@ -239,6 +278,10 @@ async fn run_async(raw_args: Vec<String>) -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    if std::env::current_exe().is_ok_and(|exe| exe.with_file_name("lan-share-only").is_file()) {
+        eprintln!("AirDrop unavailable on this adapter");
+        return ExitCode::FAILURE;
+    }
     crate::common::logger::init(args.trace);
     identity::log_apple();
     let events = Events::stdout();
@@ -246,14 +289,28 @@ async fn run_async(raw_args: Vec<String>) -> ExitCode {
     let server_tls = match identity::server_config(&args.keys) {
         Ok(cfg) => cfg,
         Err(e) => {
-            events.say("fatal", json!({"reason": "no_certificate", "detail": e.to_string()}));
+            events.say(
+                "fatal",
+                json!({"reason": "no_certificate", "detail": e.to_string()}),
+            );
             return ExitCode::from(2);
         }
     };
-    let client_tls = identity::client_config();
+    let client_tls = match identity::client_config() {
+        Ok(cfg) => cfg,
+        Err(e) => {
+            events.say(
+                "fatal",
+                json!({"reason": "no_certificate", "detail": e.to_string()}),
+            );
+            return ExitCode::from(2);
+        }
+    };
 
     let preserve_timestamps = std::env::var("NEKODROP_PRESERVE_TIMESTAMPS").as_deref() != Ok("0");
-    let original_media = std::env::var("NEKODROP_MEDIA_MODE").as_deref() == Ok("original");
+    let media_mode = crate::receiver::MediaMode::parse(
+        std::env::var("NEKODROP_MEDIA_MODE").as_deref().unwrap_or(""),
+    );
 
     let settings = Arc::new(Mutex::new(SettingsData {
         name: args.name,
@@ -265,7 +322,7 @@ async fn run_async(raw_args: Vec<String>) -> ExitCode {
         max_receive_percent: args.max_receive_percent,
         interface_index: 0,
         preserve_timestamps,
-        original_media,
+        media_mode,
     }));
 
     let incoming = Incoming::new(events.clone(), settings.clone());
@@ -283,7 +340,12 @@ async fn run_async(raw_args: Vec<String>) -> ExitCode {
         incoming.clone(),
         fixed,
     )));
-    let sending = Sending::new(events.clone(), settings.clone(), looking.clone(), client_tls);
+    let sending = Sending::new(
+        events.clone(),
+        settings.clone(),
+        looking.clone(),
+        client_tls,
+    );
 
     let ready_fields = {
         let s = settings.lock().unwrap_or_else(|e| e.into_inner());
@@ -308,13 +370,22 @@ async fn run_async(raw_args: Vec<String>) -> ExitCode {
         let loopback = args.loopback;
         let send_only = args.send_only;
         tokio::spawn(async move {
+            let subscription = (!loopback).then(netif::subscribe).flatten();
+            let mut last_tick = std::time::SystemTime::now();
             let mut current: Option<(u32, Ipv6Addr)> = None;
             let mut next_bind = Instant::now();
+            let mut missing = false;
             loop {
                 if *stop_rx.borrow() {
                     break;
                 }
-                let found = find_link(loopback, &iface);
+                let resumed = last_tick.elapsed().map_or(true, |d| d > Duration::from_secs(15));
+                last_tick = std::time::SystemTime::now();
+                let found = observed_link(current, find_link(loopback, &iface), &mut missing);
+                if resumed && found == current && found.is_some() {
+                    looking.lock().await.resumed();
+                    next_bind = Instant::now();
+                }
                 if let (Some((idx, addr)), Some((cur_idx, _))) = (found, current) {
                     if idx == cur_idx && found != current {
                         looking.lock().await.local_address_changed(addr);
@@ -343,15 +414,21 @@ async fn run_async(raw_args: Vec<String>) -> ExitCode {
                         receiving.lock().await.start(idx, addr);
                     }
                 }
+                let poll = if subscription.is_some() && current.is_some() && !missing {
+                    Duration::from_secs(3)
+                } else { LINK_POLL };
                 tokio::select! {
-                    _ = tokio::time::sleep(LINK_POLL) => {}
+                    _ = tokio::time::sleep(poll) => {}
+                    _ = netif::changed(), if subscription.is_some() => {
+                        tokio::time::sleep(Duration::from_millis(75)).await;
+                    }
                     _ = stop_rx.changed() => break,
                 }
             }
         })
     };
 
-    let (line_tx, mut line_rx) = mpsc::unbounded_channel::<String>();
+    let (line_tx, mut line_rx) = mpsc::channel::<String>(64);
     std::thread::Builder::new()
         .name("stdin".into())
         .spawn(move || {
@@ -359,7 +436,7 @@ async fn run_async(raw_args: Vec<String>) -> ExitCode {
             for line in stdin.lock().lines() {
                 match line {
                     Ok(l) => {
-                        if line_tx.send(l).is_err() {
+                        if line_tx.blocking_send(l).is_err() {
                             break;
                         }
                     }
@@ -377,34 +454,64 @@ async fn run_async(raw_args: Vec<String>) -> ExitCode {
         let cmd: Map<String, Value> = match serde_json::from_str::<Value>(trimmed) {
             Ok(Value::Object(m)) => m,
             _ => {
-                events.say("error", json!({"reason": "a command is one JSON object a line"}));
+                events.say(
+                    "error",
+                    json!({"reason": "a command is one JSON object a line"}),
+                );
                 continue;
             }
         };
         let action = cmd.get("do").and_then(|v| v.as_str()).unwrap_or("");
         match action {
             "quit" => break,
+            "buffers" => events.say(
+                "buffer-status",
+                nekodrop_transfer::tuning::command("airdrop", &Value::Object(cmd)),
+            ),
             "look" => {
                 let on = cmd.get("on").and_then(|v| v.as_bool()).unwrap_or(false);
                 looking.lock().await.look(on).await;
             }
             "send" => {
-                let id = cmd.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
-                let peer = cmd.get("peer").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                let id = cmd
+                    .get("id")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let peer = cmd
+                    .get("peer")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
                 let files: Vec<String> = cmd
                     .get("files")
                     .and_then(|v| v.as_array())
-                    .map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect())
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|x| x.as_str().map(str::to_string))
+                            .collect()
+                    })
                     .unwrap_or_default();
                 let urls: Vec<String> = cmd
                     .get("urls")
                     .and_then(|v| v.as_array())
-                    .map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect())
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|x| x.as_str().map(str::to_string))
+                            .collect()
+                    })
                     .unwrap_or_default();
                 let icon = crate::sender::file_icon(cmd.get("icon").and_then(|v| v.as_str()));
                 let scope = *scope_cell.lock().unwrap_or_else(|e| e.into_inner());
                 sending
-                    .start(id, peer, files, scope, (!urls.is_empty()).then_some(urls), icon)
+                    .start(
+                        id,
+                        peer,
+                        files,
+                        scope,
+                        (!urls.is_empty()).then_some(urls),
+                        icon,
+                    )
                     .await;
             }
             "cancel" => {
@@ -418,8 +525,18 @@ async fn run_async(raw_args: Vec<String>) -> ExitCode {
                 incoming.answer(id, accept);
             }
             "set" => apply_set(&cmd, &settings, &events),
+            "service_state" => {
+                let keep = cmd
+                    .get("keepBleBeaconDuringTransfer")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                looking.lock().await.set_keep_beacon_during_transfer(keep);
+            }
             _ => {
-                events.say("error", json!({"reason": format!("unknown command {action:?}")}));
+                events.say(
+                    "error",
+                    json!({"reason": format!("unknown command {action:?}")}),
+                );
             }
         }
         if events.closed.load(Ordering::Relaxed) {
@@ -428,9 +545,14 @@ async fn run_async(raw_args: Vec<String>) -> ExitCode {
     }
 
     let _ = stop_tx.send(true);
-    let _ = tokio::time::timeout(Duration::from_secs(2), link_task).await;
+    let mut link_task = link_task;
+    if tokio::time::timeout(Duration::from_secs(2), &mut link_task).await.is_err() {
+        link_task.abort();
+        let _ = link_task.await;
+    }
     looking.lock().await.look(false).await;
     receiving.lock().await.stop(None).await;
+    events.drain().await;
     ExitCode::SUCCESS
 }
 
@@ -439,7 +561,8 @@ async fn run_async(raw_args: Vec<String>) -> ExitCode {
 /// sender's own client configuration. No network beyond loopback, no radio.
 async fn selftest() -> Result<(), String> {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    let dir = std::env::temp_dir().join(format!("nekodrop-airdrop-selftest-{}", std::process::id()));
+    let dir =
+        std::env::temp_dir().join(format!("nekodrop-airdrop-selftest-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let result = async {
         let (made, _) = identity::self_signed(&dir).map_err(|e| format!("make identity: {e}"))?;
@@ -466,9 +589,10 @@ async fn selftest() -> Result<(), String> {
         let tcp = tokio::net::TcpStream::connect(addr)
             .await
             .map_err(|e| format!("connect: {e}"))?;
-        let name = rustls::pki_types::ServerName::try_from("selftest.local")
-            .map_err(|e| e.to_string())?;
-        let mut tls = tokio_rustls::TlsConnector::from(identity::client_config())
+        let name =
+            rustls::pki_types::ServerName::try_from("selftest.local").map_err(|e| e.to_string())?;
+        let client = identity::client_config().map_err(|e| format!("client config: {e}"))?;
+        let mut tls = tokio_rustls::TlsConnector::from(client)
             .connect(name, tcp)
             .await
             .map_err(|e| format!("handshake: {e}"))?;

@@ -131,8 +131,9 @@ Grenzen (bitte vor dem Einsatz mit dem eigenen iPhone ausprobieren):
 - **Beta.** Geprüft (laut airdropd) sind Intel-WLAN (iwlwifi, z. B. AX201)
   und USB-Sticks mit AR9170 (carl9170); Realtek rtw88/rtw89 klappt nicht.
   SnapStation selbst ist bisher nur in virtuellen Maschinen geprüft. Admin →
-  Netzwerk zeigt, welcher Chip steckt; Admin → Teilen → **Diagnose** zeigt,
-  was Funk, Bluetooth und Engine melden (als Bericht speicherbar).
+  Netzwerk zeigt, welcher Chip steckt; Admin → Teilen → **AirDrop testen**
+  sucht bis zu 30 Sekunden wirklich nach Geräten und sagt in Klartext, woran
+  es liegt (technischer Bericht speicherbar).
 - Nur **iPhone, iPad und Mac**. Android-Handys nutzen weiter den QR-Code.
 - Das iPhone muss auf „Für alle“ stehen („Nur Kontakte“ sieht die Fotobox
   nicht).
@@ -151,6 +152,11 @@ Technik: `snapstation-airdrop.service` (Status:
 eingeschaltet über `snapstation-hotspot`. Die WLAN-Karte wählt Admin →
 Netzwerk; ohne Wahl gilt `WIFI_IFACE=…` aus `/etc/default/snapstation-airdrop`,
 sonst die erste freie Karte.
+
+Kanal: iPhones treffen sich je nach Land auf Kanal 44 (Europa) oder 149 (z. B.
+USA). Der Funk beginnt mit dem Kanal des Landes und wechselt, wenn die Suche
+nach 9 Sekunden niemanden hört, auf den anderen. Der Kanal, auf dem zuletzt ein
+Gerät gefunden wurde, wird gemerkt. Fest einstellen: `CELL_FREQS="5220"`.
 
 ## Automatische Updates
 
@@ -200,6 +206,7 @@ wird Standarddrucker. Feineinstellungen: im Wartungsmenü bzw.
 | `/var/lib/snapstation/` | Fotos, Datenbank, Einstellungen (bleiben bei Updates erhalten) |
 | `/var/lib/snapstation/hotspot.json` | Gäste-WLAN / AirDrop (wird von der Admin-Oberfläche geschrieben) |
 | `/var/lib/snapstation/airdrop-status.json` | Zustand des AirDrop-Funks |
+| `/var/lib/snapstation/airdrop-channel` | Kanal, auf dem AirDrop zuletzt ein Gerät gefunden hat (44/149) |
 | `/var/lib/snapstation/airdrop-radio.log` | Protokoll des AirDrop-Funks (für die Diagnose) |
 | `/etc/default/snapstation-airdrop` | optional: `CELL_FREQS`, `WIFI_IFACE` für AirDrop (Admin → Netzwerk hat Vorrang) |
 

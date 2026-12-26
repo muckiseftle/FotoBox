@@ -9,8 +9,13 @@
 #   - eine Ad-hoc-Zelle auf der AWDL-BSSID hält den Kanal und lässt die Karte
 #     die Frames der iPhones bestätigen;
 #   - filin sendet und lauscht über eine Monitor-Schnittstelle daneben und
-#     stellt awdl0 bereit (ohne den Diagnose-Webserver: --no-http);
+#     stellt awdl0 bereit; seinen Zustand (wie viele Geräte er hört) liest nur
+#     der SnapStation-Server auf 127.0.0.1:9930 für Suche und Diagnose;
 #   - die AirDrop-Engine startet der SnapStation-Server selbst (nur senden).
+# Welcher Kanal: iPhones treffen sich je nach Land auf 44 (Europa, Japan) oder
+# 149 (USA, China, …). Der Funk beginnt mit dem Kanal, auf dem zuletzt ein Gerät
+# gefunden wurde, sonst mit dem des Landes. Findet die Suche im Kiosk niemanden,
+# bittet der Server um den anderen Kanal ($HOP_REQUEST).
 # Dazu: Bluetooth einschalten (Weckruf an die iPhones) und auf awdl0 keine
 # eingehenden Verbindungen zulassen. Beim Beenden bekommt NetworkManager die
 # Karte zurück.
@@ -21,8 +26,11 @@ STATUS=${SNAP_AIRDROP_STATUS:-/var/lib/snapstation/airdrop-status.json}
 # Kopie des Protokolls für die Diagnose im Admin (Teilen → AirDrop).
 RADIO_LOG=${SNAP_AIRDROP_LOG:-/var/lib/snapstation/airdrop-radio.log}
 WIFI_IFACE=${WIFI_IFACE:-}
-# 5 GHz zuerst: iPhones verbringen die meisten AWDL-Zeitfenster auf Kanal 149/44.
-CELL_FREQS=${CELL_FREQS:-"5745 5220 2437"}
+# Vom Server: "bitte den anderen Kanal" und der zuletzt erfolgreiche Kanal.
+HOP_REQUEST=${SNAP_AIRDROP_HOP:-/var/lib/snapstation/airdrop-hop}
+GOOD_CHANNEL=${SNAP_AIRDROP_CHANNEL:-/var/lib/snapstation/airdrop-channel}
+# Feste Reihenfolge der Kanäle (MHz), z. B. "5220 5745 2437"; leer = nach Land.
+CELL_FREQS=${CELL_FREQS:-}
 CELL_WIDTHS_5GHZ=${CELL_WIDTHS_5GHZ:-"HT40+ HT20"}
 CELL_WIDTHS_2GHZ=${CELL_WIDTHS_2GHZ:-"HT20"}
 
@@ -63,6 +71,40 @@ die() {
     exit "${2:-1}"
 }
 
+# Kanal 149 ist nur in diesen Ländern der AirDrop-Kanal, sonst ist es 44
+# (gleiche Liste wie in NekoDrop, nekodrop-service/src/radio_backends.rs).
+home_channel() { # Land
+    case "$1" in
+        TW | CN | HK | MO | US | CA | MX | BR | AR | CL | CO | PE | KR | SG | MY | TH | VN | PH | ID | IN | AU | NZ) echo 149 ;;
+        *) echo 44 ;;
+    esac
+}
+
+# Reihenfolge der Kanäle: zuletzt erfolgreicher, sonst der des Landes; 2,4 GHz
+# nur, wenn auf 5 GHz nichts geht.
+channel_order() { # Land gemerkter-Kanal
+    local first=$2
+    case "$first" in 44 | 149) ;; *) first=$(home_channel "$1") ;; esac
+    if [ "$first" = 149 ]; then echo "5745 5220 2437"; else echo "5220 5745 2437"; fi
+}
+
+# Land laut WLAN-Karte (Intel lernt es aus den WLANs ringsum), sonst laut System.
+country() {
+    local n
+    n=${phy#phy}
+    iw reg get 2>/dev/null | awk -v p="phy#$n" '
+        /^global/ { own = 0; glob = 1; next }
+        /^phy#/ { own = ($1 == p); glob = 0; next }
+        /^country / { c = $2; sub(/:.*/, "", c); if (own) mine = c; else if (glob) all = c }
+        END { print (mine != "" ? mine : all) }'
+}
+
+# Nur zum Testen der Auswahl: radio channel-order DE 149
+if [ "${1:-}" = channel-order ]; then
+    channel_order "${2:-}" "${3:-}"
+    exit 0
+fi
+
 [ "$(id -u)" = 0 ] || { log "muss als root laufen"; exit 2; }
 # Pro Start ein frisches Protokoll (lesbar für den SnapStation-Dienst).
 : >"$RADIO_LOG" 2>/dev/null && chmod 644 "$RADIO_LOG" 2>/dev/null
@@ -97,6 +139,8 @@ table inet $NFT_TABLE {
         type filter hook input priority filter; policy accept;
         iifname "$HOST" ct state established,related accept
         iifname "$HOST" udp dport 5353 accept
+        # iPhones beantworten die Suche direkt an den fragenden Port.
+        iifname "$HOST" udp sport 5353 udp dport 32768-65535 accept
         iifname "$HOST" icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert, packet-too-big } accept
         iifname "$HOST" drop
     }
@@ -157,19 +201,26 @@ nmcli device set "$WIFI_IFACE" managed no >/dev/null 2>&1
 # Intel (iwlwifi, im Lenovo X13) kennt das Land erst nach einem Scan (LAR); bis
 # dahin sind alle 5-GHz-Kanäle "no IR". mon0 hält die Karte offen, bevor die
 # Station heruntergefahren wird, damit die Firmware das Land nicht vergisst.
-if iw phy "$phy" info 2>/dev/null | grep -Eq '5745(\.0)? MHz.*no IR' &&
-    iw phy "$phy" info 2>/dev/null | grep -Eq '5220(\.0)? MHz.*no IR'; then
-    log "5 GHz gesperrt auf $phy – Scan für das Länderkennzeichen"
+blocked() { # MHz: darf dort nicht gesendet werden?
+    iw phy "$phy" info 2>/dev/null | grep -Eq "$1(\\.0)? MHz.*(no IR|disabled)"
+}
+if blocked 5220 || blocked 5745; then
+    log "5 GHz (teilweise) gesperrt auf $phy – Scan für das Länderkennzeichen"
     for _ in $(seq 12); do ip link set "$WIFI_IFACE" up 2>/dev/null && break; sleep 0.25; done
     for _ in $(seq 10); do
         iw dev "$WIFI_IFACE" scan >/dev/null 2>&1 && break
         sleep 0.5
     done
     for _ in $(seq 8); do
-        iw phy "$phy" info 2>/dev/null | grep -Eq '5745(\.0)? MHz.*no IR' || break
+        blocked 5220 || break
         sleep 0.25
     done
 fi
+land=$(country)
+good=$([ -f "$GOOD_CHANNEL" ] && head -c 8 "$GOOD_CHANNEL" 2>/dev/null | tr -cd '0-9')
+[ -n "$CELL_FREQS" ] || CELL_FREQS=$(channel_order "$land" "$good")
+log "Land ${land:-unbekannt}, zuletzt erfolgreich: ${good:--}, Kanäle (MHz): $CELL_FREQS"
+for f in 5220 5745; do blocked "$f" && log "$f MHz ist für diese Karte gesperrt"; done
 
 mon_up=0
 if iw phy "$phy" interface add "$MON" type monitor 2>/dev/null; then
@@ -199,26 +250,33 @@ ip link set "$cell" up || die "Die WLAN-Karte ist belegt."
 
 freq=""
 width=""
-for f in $CELL_FREQS; do
-    if [ "$f" -ge 5000 ]; then widths=$CELL_WIDTHS_5GHZ; else widths=$CELL_WIDTHS_2GHZ; fi
-    for w in $widths; do
-        iw dev "$cell" ibss join airdrop "$f" "$w" fixed-freq "$AWDL_BSSID" beacon-interval 10000 2>/dev/null || continue
-        for _ in $(seq 40); do
-            iw dev "$cell" link 2>/dev/null | grep -q '^Joined IBSS' && { freq=$f; width=$w; break; }
-            sleep 0.05
+join_cell() { # MHz …: tritt der Zelle auf der ersten Frequenz bei, die geht
+    local f w widths
+    freq=""
+    for f in "$@"; do
+        if [ "$f" -ge 5000 ]; then widths=$CELL_WIDTHS_5GHZ; else widths=$CELL_WIDTHS_2GHZ; fi
+        for w in $widths; do
+            iw dev "$cell" ibss join airdrop "$f" "$w" fixed-freq "$AWDL_BSSID" beacon-interval 10000 2>/dev/null || continue
+            for _ in $(seq 40); do
+                iw dev "$cell" link 2>/dev/null | grep -q '^Joined IBSS' && { freq=$f; width=$w; break; }
+                sleep 0.05
+            done
+            [ -n "$freq" ] && break
+            iw dev "$cell" ibss leave 2>/dev/null
         done
         [ -n "$freq" ] && break
-        iw dev "$cell" ibss leave 2>/dev/null
+        log "Kanal mit $f MHz geht auf dieser Karte nicht"
     done
-    [ -n "$freq" ] && break
-done
-case "$freq" in
-    2437) channel=6 ;;
-    5220) channel=44 ;;
-    5745) channel=149 ;;
-    *) die "Die WLAN-Karte findet keinen freien AirDrop-Kanal." ;;
-esac
-log "Ad-hoc-Zelle $cell auf Kanal $channel ($freq MHz, $width)"
+    case "$freq" in
+        2437) channel=6 ;;
+        5220) channel=44 ;;
+        5745) channel=149 ;;
+        *) return 1 ;;
+    esac
+    log "Ad-hoc-Zelle $cell auf Kanal $channel ($freq MHz, $width)"
+}
+# shellcheck disable=SC2086
+join_cell $CELL_FREQS || die "Die WLAN-Karte findet keinen freien AirDrop-Kanal."
 
 if [ "$mon_up" = 0 ]; then
     iw phy "$phy" interface add "$MON" type monitor || die "Die WLAN-Karte kann keinen Monitor-Modus."
@@ -230,36 +288,65 @@ nmcli device set "$cell" managed no >/dev/null 2>&1
 
 firewall_on
 
-RUST_LOG=${FILIN_LOG:-filin_rs=warn} "$LIB/filin" -i "$MON" -c "$channel" -h "$HOST" -N -F -f --no-http &
-filin_pid=$!
+start_filin() {
+    local ll
+    RUST_LOG=${FILIN_LOG:-filin_rs=warn} "$LIB/filin" -i "$MON" -c "$channel" -h "$HOST" -N -F -f &
+    filin_pid=$!
 
-for _ in $(seq 200); do ip link show "$HOST" >/dev/null 2>&1 && break; sleep 0.05; done
-ip link show "$HOST" >/dev/null 2>&1 || die "Der AirDrop-Funk (filin) startet nicht."
-nmcli device set "$HOST" managed no >/dev/null 2>&1
-# Keine Doppelte-Adressen-Prüfung auf awdl0: die Adresse kommt aus der eigenen MAC.
-sysctl -qw "net.ipv6.conf.$HOST.accept_dad=0"
-ll=""
-for _ in $(seq 40); do
-    ll=$(ip -6 addr show dev "$HOST" scope link 2>/dev/null | awk '/inet6/ {print $2; exit}')
-    [ -n "$ll" ] && break
-    sleep 0.05
-done
-if [ -n "$ll" ] && ip -6 addr show dev "$HOST" scope link | grep -q tentative; then
-    ip -6 addr del "$ll" dev "$HOST"
-    ip -6 addr add "$ll" dev "$HOST" scope link nodad
-fi
+    for _ in $(seq 200); do ip link show "$HOST" >/dev/null 2>&1 && break; sleep 0.05; done
+    ip link show "$HOST" >/dev/null 2>&1 || return 1
+    nmcli device set "$HOST" managed no >/dev/null 2>&1
+    # Keine Doppelte-Adressen-Prüfung auf awdl0: die Adresse kommt aus der eigenen MAC.
+    sysctl -qw "net.ipv6.conf.$HOST.accept_dad=0"
+    ll=""
+    for _ in $(seq 40); do
+        ll=$(ip -6 addr show dev "$HOST" scope link 2>/dev/null | awk '/inet6/ {print $2; exit}')
+        [ -n "$ll" ] && break
+        sleep 0.05
+    done
+    if [ -n "$ll" ] && ip -6 addr show dev "$HOST" scope link | grep -q tentative; then
+        ip -6 addr del "$ll" dev "$HOST"
+        ip -6 addr add "$ll" dev "$HOST" scope link nodad
+    fi
+    return 0
+}
+start_filin || die "Der AirDrop-Funk (filin) startet nicht."
 
-if [ "$bluetooth" = true ]; then
-    write_status active "AirDrop ist bereit (Kanal $channel)."
-else
-    write_status active "AirDrop ist bereit, aber ohne Bluetooth: iPhones finden die Box nur, wenn dort gerade „Teilen“ offen ist."
-fi
+ready() {
+    if [ "$bluetooth" = true ]; then
+        write_status active "AirDrop ist bereit (Kanal $channel)."
+    else
+        write_status active "AirDrop ist bereit, aber ohne Bluetooth: iPhones finden die Box nur, wenn dort gerade „Teilen“ offen ist."
+    fi
+}
+rm -f "$HOP_REQUEST"
+ready
 log "bereit auf $HOST (Kanal $channel, Bluetooth: $bluetooth)"
+
+# Auf den anderen 5-GHz-Kanal wechseln (die Suche hat hier niemanden gefunden).
+hop() {
+    local from=$freq next=5220 up=0
+    [ "$freq" = 5220 ] && next=5745
+    kill "$filin_pid" 2>/dev/null
+    wait "$filin_pid" 2>/dev/null
+    filin_pid=""
+    ip link delete "$HOST" 2>/dev/null
+    iw dev "$cell" ibss leave 2>/dev/null
+    join_cell "$next" "$from" && up=1
+    [ "$up" = 1 ] || die "Der Kanalwechsel ist fehlgeschlagen."
+    start_filin || die "Der AirDrop-Funk (filin) startet nach dem Kanalwechsel nicht."
+    ready
+    log "Kanalwechsel fertig: Kanal $channel"
+}
 
 # Lädt der Treiber nach einem Firmware-Absturz neu, verschwindet mon0, während
 # filin weiterläuft: dann beenden, systemd startet neu.
 while kill -0 "$filin_pid" 2>/dev/null; do
     ip link show "$MON" >/dev/null 2>&1 || die "Die WLAN-Karte wurde neu gestartet."
-    sleep 2
+    if [ -e "$HOP_REQUEST" ]; then
+        rm -f "$HOP_REQUEST"
+        hop
+    fi
+    sleep 0.5
 done
 die "Der AirDrop-Funk (filin) wurde beendet."

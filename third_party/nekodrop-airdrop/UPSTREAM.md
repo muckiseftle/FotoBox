@@ -1,8 +1,9 @@
 # nekodrop-airdrop – Herkunft und Änderungen
 
 - **Quelle:** https://github.com/zheznanohana/nekodrop
-- **Stand:** Commit `94c2b3487415157fdee91697445487132a37fe53` (16.12.2026)
-- **Übernommen:** `rust/crates/nekodrop-airdrop` und `rust/crates/nekodrop-transfer`
+- **Stand:** Tag `v3.7.1`, Commit `62b2dd3fd45dfdcb44f6901e393b833d71104b3d` (26.12.2026)
+- **Übernommen:** `rust/crates/nekodrop-airdrop`, `rust/crates/nekodrop-transfer` und
+  `rust/crates/nekodrop-appleid-tpm` (nur für Windows, unter Linux leer; die Engine verweist darauf)
 - **Lizenz:** GPL-2.0-only (`LICENSE`)
 - **`Cargo.lock`:** aus dem Original, nur um nicht benötigte Pakete gekürzt
   (keine neuen oder geänderten Versionen).
