@@ -3,7 +3,7 @@
 ; Produces a normal installer with Start-menu/desktop shortcuts and an uninstaller.
 
 #define MyAppName "SnapStation"
-#define MyAppVersion "0.6.9"
+#define MyAppVersion "0.7.0"
 
 [Setup]
 AppName={#MyAppName}
