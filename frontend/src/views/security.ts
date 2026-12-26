@@ -1,5 +1,5 @@
 import { api } from '../api';
-import { choice, field, optStepper, passwordInput, rows, section } from '../form';
+import { choice, field, optStepper, passwordInput, rows, seconds, section } from '../form';
 import { options, saveOptions } from '../options';
 import { openKeyboard } from '../osk';
 import { h, clear, cls, adminPage, busy, icon, label, statusLine } from '../ui';
@@ -96,6 +96,13 @@ export function renderSecurity(app: HTMLElement): void {
             ],
             (v) => saveOptions({ ui_scale: v }),
             'grid-cols-3',
+          ),
+          optStepper(
+            'pointer_hide_seconds',
+            'Mauszeiger ausblenden nach',
+            'Bewegst du Maus oder Mauspad, ist er sofort wieder da.',
+            [0, 1, 2, 3, 5, 10, 20, 30, 60],
+            seconds('nie'),
           ),
         ),
       ),

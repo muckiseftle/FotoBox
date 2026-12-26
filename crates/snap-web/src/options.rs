@@ -82,6 +82,7 @@ const OPTIONS: &[(&str, Kind)] = &[
     (keys::PRINT_MEDIA, Text(100)),
     (keys::KEYBOARD_MODE, Choice(&["auto", "on", "off"])),
     (keys::UI_SCALE, Choice(&["normal", "large", "xlarge"])),
+    (keys::POINTER_HIDE_SECONDS, Int(3, 0, 60)),
     (keys::ADMIN_LOCK_MINUTES, Int(10, 0, 120)),
 ];
 

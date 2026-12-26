@@ -19,7 +19,8 @@ Das Frontend wird nach `crates/snap-web/assets` gebaut und per `rust-embed` eing
   spricht JSON-Zeilen mit ihr; `/api/airdrop*` nur für localhost (Kiosk) oder Admin.
   Kanal: `radio` startet nach Land (EU 44, sonst teils 149); hört die Suche niemanden, legt der
   Server `airdrop-hop` an und der Funk wechselt. `awdlibss0`/`awdl0`/`mon0` sind Hilfsschnittstellen,
-  keine WLAN-Karten. filin-Zustand (127.0.0.1:9930) liest `airdrop.rs` für Suche und Diagnose.
+  keine WLAN-Karten. `radio` prüft alle 20 s Bluetooth und schaltet es wieder ein; die Unit gibt nie endgültig auf.
+  iPhone-Bezeichnungen wie in Apples Anleitung („10 Minuten für alle“). filin-Zustand (127.0.0.1:9930) liest `airdrop.rs` für Suche und Diagnose.
 - `third_party/` ist **GPL-Fremdcode** (NekoDrop-Engine GPL-2.0, filin GPL-3.0) mit eigenen
   Workspaces. Nie als Abhängigkeit in SnapStation-Crates einbinden; Änderungen in der
   jeweiligen `UPSTREAM.md` und bei der Engine in `patches/snapstation.patch` festhalten.
@@ -66,6 +67,10 @@ immer die Hausfarben (Klasse `.house`), Gäste-Bildschirme das Design des Events
 - **Aufbau:** `main.ts` trennt Event-Seiten (erst nach Auswahl eines Events erreichbar) und Seiten der Box; Menü in
   `ui.ts` (`EVENT_NAV`, `BOX_NAV`). Seiten bestehen aus `form.ts`-Bausteinen (`section`, `optToggle`, `optStepper`,
   `choice`), die sofort speichern. Timer nur über `every()`/`onLeave()` aus `lifecycle.ts`, sonst laufen sie weiter.
+- **Mauszeiger am Gerät:** `pointer.ts` blendet ihn aus (`pointer_hide_seconds`) und setzt eigene Pfeile aus
+  `frontend/public/zeiger/`. Der Systemzeiger ist auf SnapStation-OS durchsichtig (Drop-in
+  `snapstation-kiosk.service.d/zeiger.conf` im `.deb`), weil cage/Chromium ihn sonst nach dem Start in der
+  Bildmitte stehen lassen. Auswahllisten zeichnet deshalb die Seite selbst (`appearance: base-select`).
 - **Bildschirmtastatur:** `osk.ts` gilt für alle Textfelder am Gerät. Feste Elemente am unteren Rand rechnen
   `var(--osk-h)` ein.
 

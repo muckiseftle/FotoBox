@@ -228,6 +228,53 @@ button,
   animation: var(--animate-shimmer);
 }
 
+/* Mouse pointer on the box (pointer.ts). SnapStation OS makes the system's own
+ * pointer transparent, because the browser would otherwise leave it in
+ * mid-screen after the start. So the page brings its own. */
+[data-pointer='shown'],
+[data-pointer='shown'] * {
+  cursor:
+    url('/zeiger/pfeil.svg') 4 3,
+    default !important;
+}
+[data-pointer='shown'] :is(a, button, summary, select, label, input:not([type='text'], [type='password'], [type='email'], [type='number'])),
+[data-pointer='shown'] :is(a, button, summary, label) * {
+  cursor:
+    url('/zeiger/hand.svg') 12 3,
+    pointer !important;
+}
+/* Opened lists: drawn by the page instead of the system, so the pointer above
+ * shows there too, and with rows big enough for a finger. */
+[data-pointer] select,
+[data-pointer] ::picker(select) {
+  appearance: base-select;
+}
+[data-pointer] ::picker(select) {
+  margin-block: 0.25rem;
+  padding: 0.375rem;
+  max-height: 60dvh;
+  border: 1px solid color-mix(in oklab, var(--color-ink) 20%, transparent);
+  border-radius: 0.75rem;
+  background: var(--color-bg);
+  color: var(--color-ink);
+}
+[data-pointer] select {
+  display: inline-flex;
+  align-items: center;
+}
+[data-pointer] option {
+  min-height: 2.75rem;
+  padding-inline: 0.625rem;
+  border-radius: 0.5rem;
+}
+[data-pointer] option:is(:hover, :focus-visible) {
+  background: color-mix(in oklab, var(--color-ink) 12%, transparent);
+}
+[data-pointer='hidden'],
+[data-pointer='hidden'] * {
+  cursor: none !important;
+}
+
 /* Images fade in once decoded instead of popping in line by line. */
 img[data-fade] {
   opacity: 0;

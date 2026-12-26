@@ -140,6 +140,7 @@ export interface Options {
   print_media?: string;
   keyboard_mode: 'auto' | 'on' | 'off';
   ui_scale: 'normal' | 'large' | 'xlarge';
+  pointer_hide_seconds: number;
   admin_lock_minutes: number;
 }
 

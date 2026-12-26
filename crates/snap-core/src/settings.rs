@@ -155,6 +155,8 @@ pub mod keys {
     pub const KEYBOARD_MODE: &str = "keyboard_mode";
     /// Size of texts and buttons on the box: `normal`, `large`, `xlarge`.
     pub const UI_SCALE: &str = "ui_scale";
+    /// Hide the mouse pointer on the box after N seconds at rest (0 = never).
+    pub const POINTER_HIDE_SECONDS: &str = "pointer_hide_seconds";
     /// Lock the admin after N idle minutes (0 = never).
     pub const ADMIN_LOCK_MINUTES: &str = "admin_lock_minutes";
 }

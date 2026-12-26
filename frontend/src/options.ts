@@ -2,6 +2,7 @@
 // changes ("Gespeichert" at the bottom) – no save buttons to forget.
 
 import { api, type Options } from './api';
+import { refreshPointer } from './pointer';
 import { toast } from './ui';
 
 let cache: Options | null = null;
@@ -9,6 +10,7 @@ let cache: Options | null = null;
 export async function loadOptions(): Promise<Options> {
   cache = await api.getOptions();
   applyScale(cache);
+  refreshPointer();
   return cache;
 }
 
@@ -29,6 +31,7 @@ export async function saveOptions(patch: Partial<Options>, note = 'Gespeichert')
   try {
     cache = await api.setOptions(patch);
     applyScale(cache);
+    refreshPointer();
     if (note) toast(note);
     return true;
   } catch (e) {

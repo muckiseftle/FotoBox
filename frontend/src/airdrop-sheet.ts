@@ -22,6 +22,25 @@ function sendText(s: AirdropSend): [string, 'info' | 'success' | 'warning' | 'er
     case 'cancelled':
       return [t('airdropCancelled'), 'info'];
     default:
+      return failText(s.reason);
+  }
+}
+
+/** What the guest can do about it (reasons of the engine). */
+function failText(reason: string): [string, 'warning' | 'error'] {
+  switch (reason) {
+    case 'unconfirmed':
+      return [t('airdropUnsure'), 'warning'];
+    case 'no_answer':
+      return [t('airdropNoAnswer'), 'error'];
+    case 'broken':
+    case 'stalled':
+    case 'unreachable':
+      return [t('airdropLost'), 'error'];
+    case 'gone':
+    case 'receiver_changed':
+      return [t('airdropGone'), 'error'];
+    default:
       return [t('airdropFailed'), 'error'];
   }
 }
@@ -40,6 +59,7 @@ export function openAirdrop(host: HTMLElement, photo: Photo, idle: number, onClo
   let sending = false;
   let empties = 0;
   let open = true;
+  let waiting = false; // a "not ready" message is showing
 
   const sheet = openSheet(
     host,
@@ -99,9 +119,9 @@ export function openAirdrop(host: HTMLElement, photo: Photo, idle: number, onClo
     empties = peers.length ? 0 : empties + 1;
     // After ~10 s without anybody: the iPhone's own share sheet wakes AirDrop up.
     const contactsOnly = !peers.length && (a?.unwilling ?? 0) > 0;
-    const tipText = t(contactsOnly ? 'airdropContactsOnly' : 'airdropTip');
+    const tipText = t(contactsOnly ? 'airdropContactsOnly' : peers.length ? 'airdropWhich' : 'airdropTip');
     if (tip.textContent !== tipText) tip.textContent = tipText;
-    tip.hidden = !contactsOnly && empties < 10 && a?.bluetooth !== false;
+    tip.hidden = peers.length ? peers.length < 2 || sending : !contactsOnly && empties < 10 && a?.bluetooth !== false;
 
     const s = a?.send;
     if (mine && s && s.id === mine) {
@@ -117,7 +137,13 @@ export function openAirdrop(host: HTMLElement, photo: Photo, idle: number, onClo
         if (s.state === 'sent') sheet.keep(Math.min(idle, 8));
       }
     }
-    if (a && a.state !== 'ready') status.show(a.message || t('airdropFailed'), 'warning');
+    if (a && a.state !== 'ready') {
+      waiting = true;
+      status.show(a.message || t('airdropFailed'), a.state === 'starting' ? 'info' : 'warning');
+    } else if (waiting) {
+      waiting = false;
+      if (!sending) status.replaceChildren();
+    }
   };
 
   // Search while the sheet is open; the server stops on its own if we vanish.

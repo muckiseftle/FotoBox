@@ -182,8 +182,10 @@ write_status starting "AirDrop-Funk wird eingeschaltet …"
 # Bluetooth: ohne den Weckruf schalten iPhones AWDL gar nicht erst ein.
 rfkill unblock bluetooth 2>/dev/null
 systemctl start bluetooth.service 2>/dev/null
+bluetooth_on() { [[ $(timeout 5 bluetoothctl power on 2>/dev/null) == *succeeded* ]]; }
+bluetooth_ok() { [[ $(timeout 5 bluetoothctl show 2>/dev/null) == *"Powered: yes"* ]]; }
 for _ in $(seq 10); do
-    if timeout 5 bluetoothctl power on 2>/dev/null | grep -q "succeeded"; then
+    if bluetooth_on; then
         bluetooth=true
         break
     fi
@@ -339,13 +341,34 @@ hop() {
     log "Kanalwechsel fertig: Kanal $channel"
 }
 
+# Bluetooth im Blick behalten: fällt es aus (USB-Neustart des Chips, Dienst
+# abgestürzt) oder war es beim Start noch nicht so weit, wieder einschalten.
+# Ohne den Weckruf findet die Suche kaum noch ein iPhone.
+check_bluetooth() {
+    local before=$bluetooth
+    if bluetooth_ok; then
+        bluetooth=true
+    else
+        rfkill unblock bluetooth 2>/dev/null
+        systemctl start bluetooth.service 2>/dev/null
+        if bluetooth_on; then bluetooth=true; else bluetooth=false; fi
+    fi
+    [ "$bluetooth" = "$before" ] && return 0
+    log "Bluetooth: $bluetooth"
+    ready
+}
+
 # Lädt der Treiber nach einem Firmware-Absturz neu, verschwindet mon0, während
 # filin weiterläuft: dann beenden, systemd startet neu.
+next_check=$((SECONDS + 20))
 while kill -0 "$filin_pid" 2>/dev/null; do
     ip link show "$MON" >/dev/null 2>&1 || die "Die WLAN-Karte wurde neu gestartet."
     if [ -e "$HOP_REQUEST" ]; then
         rm -f "$HOP_REQUEST"
         hop
+    elif [ "$SECONDS" -ge "$next_check" ]; then
+        check_bluetooth
+        next_check=$((SECONDS + 20))
     fi
     sleep 0.5
 done

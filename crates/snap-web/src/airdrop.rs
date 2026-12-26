@@ -43,6 +43,9 @@ const MAX_NAME_CHARS: usize = 63;
 const LOOK_LEASE: Duration = Duration::from_secs(45);
 /// A send that hears nothing for this long counts as over.
 const SEND_STALE: Duration = Duration::from_secs(300);
+/// The same while the phone still asks its owner; the engine itself gives up
+/// after two minutes and a few retries.
+const ASK_STALE: Duration = Duration::from_secs(180);
 const MAX_PEERS: usize = 32;
 const TICK: Duration = Duration::from_secs(2);
 /// iPhones answer the Bluetooth wake-up within 3 to 5 s. Nobody after this
@@ -176,10 +179,13 @@ struct Sending {
 
 impl Sending {
     fn busy(&self, now: Instant) -> bool {
-        matches!(self.state.as_str(), "asking" | "sending" | "finishing")
-            && self
-                .updated
-                .is_some_and(|t| now.duration_since(t) < SEND_STALE)
+        let patience = match self.state.as_str() {
+            "asking" => ASK_STALE,
+            "sending" | "finishing" => SEND_STALE,
+            _ => return false,
+        };
+        self.updated
+            .is_some_and(|t| now.duration_since(t) < patience)
     }
 }
 
@@ -426,6 +432,23 @@ impl Engine {
         fresh
     }
 
+    /// The sheet was closed: end the search. A question nobody answered yet goes
+    /// too, or it would keep the next guest from sending; a photo already on its
+    /// way may arrive.
+    fn look_off(&mut self, now: Instant) {
+        if self.look_until.take().is_none() {
+            return;
+        }
+        if let Some(s) = self
+            .send
+            .as_ref()
+            .filter(|s| s.state == "asking" && s.busy(now))
+        {
+            self.command(json!({"do": "cancel", "id": s.id}));
+        }
+        self.command(json!({"do": "look", "on": false}));
+    }
+
     fn hopping(&self, now: Instant) -> bool {
         self.hopping_until.is_some_and(|t| now < t)
     }
@@ -573,17 +596,17 @@ fn findings(ready: Result<(), String>, search: Option<&Search>) -> Vec<Finding> 
     } else if s.unwilling > 0 {
         say(
             "warning",
-            "Ein Gerät antwortet, nimmt aber nur von Kontakten an. Am iPhone AirDrop auf „Für alle (10 Minuten)“ stellen.".into(),
+            "Ein Gerät antwortet, nimmt aber nur von Kontakten an. Am iPhone AirDrop auf „10 Minuten für alle“ stellen.".into(),
         );
     } else if s.channels.iter().any(|h| h.devices > 0) {
         say(
             "warning",
-            "Geräte sind zu hören, aber keines meldet sich als Empfänger. Am iPhone AirDrop auf „Für alle (10 Minuten)“ stellen und den Bildschirm anlassen.".into(),
+            "Geräte sind zu hören, aber keines meldet sich als Empfänger. Am iPhone AirDrop auf „10 Minuten für alle“ stellen und den Bildschirm anlassen.".into(),
         );
     } else {
         say(
             "warning",
-            "Kein Gerät zu hören. Am iPhone WLAN und Bluetooth einschalten, den persönlichen Hotspot aus, Bildschirm an und AirDrop auf „Für alle (10 Minuten)“.".into(),
+            "Kein Gerät zu hören. Am iPhone WLAN und Bluetooth einschalten, persönlichen Hotspot und VPN aus, Bildschirm an und AirDrop auf „10 Minuten für alle“.".into(),
         );
     }
     out
@@ -1009,8 +1032,8 @@ pub async fn look(_who: LocalOrAdmin, Json(req): Json<LookReq>) -> Json<Value> {
     let mut e = engine();
     if req.on {
         e.look_on(Instant::now());
-    } else if e.look_until.take().is_some() {
-        e.command(json!({"do": "look", "on": false}));
+    } else {
+        e.look_off(Instant::now());
     }
     Json(json!({ "ok": true }))
 }
@@ -1244,6 +1267,42 @@ mod tests {
             (l.channels[1].channel.as_str(), l.channels[1].devices),
             ("149", 2)
         );
+    }
+
+    #[test]
+    fn closing_the_sheet_frees_the_booth_for_the_next_guest() {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let mut e = fresh();
+        e.started(tx);
+        let now = Instant::now();
+        let mut open_with = |e: &mut Engine, state: &str| {
+            e.look_on(now);
+            e.send = Some(Sending {
+                id: "s1".into(),
+                peer: "p".into(),
+                peer_name: "iPhone".into(),
+                state: state.into(),
+                done: 0,
+                total: 0,
+                reason: String::new(),
+                updated: Some(now),
+            });
+            while rx.try_recv().is_ok() {}
+            e.look_off(now);
+            std::iter::from_fn(|| rx.try_recv().ok()).collect::<Vec<_>>()
+        };
+        let asked = open_with(&mut e, "asking");
+        assert_eq!(asked.len(), 2);
+        assert!(asked[0].contains("cancel") && asked[0].contains("s1"));
+        // The photo is already on its way: let it arrive.
+        assert_eq!(
+            open_with(&mut e, "sending"),
+            [r#"{"do":"look","on":false}"#]
+        );
+        // An unanswered question does not block the booth for long.
+        let s = e.send.as_mut().unwrap();
+        s.state = "asking".into();
+        assert!(s.busy(now) && !s.busy(now + ASK_STALE));
     }
 
     #[test]

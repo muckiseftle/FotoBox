@@ -10,6 +10,13 @@ if [ "$1" = configure ]; then
         systemctl daemon-reload || true
         systemctl restart snapstation.service || true
         systemctl start snapstation-update.path snapstation-update.timer snapstation-hotspot.path || true
+        # Läuft die Kiosk-Anzeige noch ohne den durchsichtigen Startzeiger
+        # (Update von <= 0.7.0), einmal neu starten.
+        kiosk=$(systemctl show -p MainPID --value snapstation-kiosk.service 2>/dev/null || true)
+        if [ "${kiosk:-0}" -gt 0 ] 2>/dev/null &&
+            ! tr '\0' '\n' <"/proc/$kiosk/environ" 2>/dev/null | grep -q '^XCURSOR_PATH='; then
+            systemctl try-restart snapstation-kiosk.service || true
+        fi
     fi
 fi
 exit 0

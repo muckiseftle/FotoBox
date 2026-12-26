@@ -33,9 +33,10 @@ Beide SIL Open Font License 1.1, Dateien und Lizenztexte in `frontend/public/fon
 
 ## Logo
 
-Fotostreifen, aus dem nach rechts und links ein Bild rutscht: zusammen ein S. Dateien in `logo/`,
-App-Symbole erzeugt `branding/generate-icons.mjs`. Rundum mindestens eine Bildhöhe Abstand,
-Bildmarke nicht kleiner als 24 px (darunter das App-Symbol).
+Zwei Sucherecken um die Linse, zusammen ein S. Ecken in Fotopapier (auf hellem Grund Dunkelkammer),
+Linse in Blitz, keine weiteren Farben. Das App-Symbol zeigt dasselbe Zeichen auf Dunkelkammer. Dateien in
+`logo/`, App-Symbole erzeugt `branding/generate-icons.mjs`. Rundum mindestens eine Linsenbreite Abstand,
+Bildmarke nicht kleiner als 16 px.
 
 ## Wiedererkennung
 

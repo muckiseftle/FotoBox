@@ -5,6 +5,7 @@ import { leave } from './lifecycle';
 import { watchAdminLock } from './lock';
 import { loadOptions } from './options';
 import { initKeyboard } from './osk';
+import { initPointer } from './pointer';
 import { applyTheme } from './theme';
 import { setEventLang } from './i18n';
 import { setAdminEvent } from './ui';
@@ -137,6 +138,7 @@ async function route(): Promise<void> {
   return void renderKiosk(app!);
 }
 
+initPointer();
 initKeyboard();
 window.addEventListener('hashchange', () => void route());
 void route();

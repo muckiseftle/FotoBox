@@ -5,8 +5,9 @@ After=NetworkManager.service bluetooth.service
 Wants=bluetooth.service
 # Wird von snapstation-hotspot gestartet und gestoppt (Admin: „Fotos aufs Handy“
 # → AirDrop). Kein [Install]: läuft nie von allein.
-StartLimitIntervalSec=300
-StartLimitBurst=5
+# Nie endgültig aufgeben: Stürzt die WLAN-Karte im Lauf des Abends mehrmals ab,
+# muss AirDrop trotzdem wiederkommen (Pausen siehe RestartSteps).
+StartLimitIntervalSec=0
 
 [Service]
 Type=simple
@@ -17,5 +18,7 @@ EnvironmentFile=-/etc/default/snapstation-airdrop
 EnvironmentFile=-/run/snapstation-airdrop.env
 Restart=on-failure
 RestartSec=5
+RestartSteps=5
+RestartMaxDelaySec=60
 KillMode=mixed
 TimeoutStopSec=20

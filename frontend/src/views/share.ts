@@ -123,7 +123,7 @@ function wayCard(hs: HotspotSettings, ad: AirdropStatus, cards: number): HTMLEle
     h(
       'p',
       { class: cls.muted + ' text-pretty' },
-      'Gäste stellen AirDrop einmal auf „Für alle (10 Minuten)“; der Bildschirm erklärt es ihnen. Hängt von WLAN-Karte und Bluetooth ab, deshalb vor der Feier mit einem iPhone ausprobieren.',
+      'Gäste stellen AirDrop einmal auf „10 Minuten für alle“; der Bildschirm erklärt es ihnen. Hängt von WLAN-Karte und Bluetooth ab, deshalb vor der Feier mit einem iPhone ausprobieren.',
     ),
   );
   const showFields = () => {
@@ -274,7 +274,7 @@ function airdropTest(): HTMLElement {
   return h(
     'div',
     { class: 'space-y-3' },
-    h('p', { class: cls.muted + ' text-pretty' }, 'iPhone entsperren, AirDrop auf „Für alle (10 Minuten)“ stellen und neben die Box halten. Die Suche dauert bis zu 30 Sekunden.'),
+    h('p', { class: cls.muted + ' text-pretty' }, 'iPhone entsperren, AirDrop auf „10 Minuten für alle“ stellen und neben die Box halten. Die Suche dauert bis zu 30 Sekunden.'),
     h('div', { class: 'flex flex-wrap items-center gap-3' }, btn, state),
     out,
   );

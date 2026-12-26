@@ -127,7 +127,7 @@ Karten gibt es „Gäste-WLAN + AirDrop“; welche Karte AirDrop macht, steht
 unter Admin → Internet.
 
 1. Der Gast stellt am iPhone ein: Einstellungen → Allgemein → AirDrop →
-   **„Für alle (10 Minuten)“**.
+   **„10 Minuten für alle“**.
 2. Nach der Aufnahme tippt er im Kiosk auf **AirDrop** und wählt sein iPhone.
 3. Am iPhone „Annehmen“ – das Foto liegt in der Fotos-App.
 
@@ -146,7 +146,7 @@ Grenzen (bitte vor dem Einsatz mit dem eigenen iPhone ausprobieren):
   **Vor der Feier testen** sucht bis zu 30 Sekunden wirklich nach Geräten und sagt in Klartext, woran
   es liegt (technischer Bericht speicherbar).
 - Nur **iPhone, iPad und Mac**. Android-Handys nutzen weiter den QR-Code.
-- Das iPhone muss auf „Für alle“ stehen („Nur Kontakte“ sieht die Fotobox
+- Das iPhone muss auf „10 Minuten für alle“ stehen („Nur Kontakte“ sieht die Fotobox
   nicht).
 - Die Karte, die AirDrop macht, kann nichts anderes. Mit nur einer Karte gibt
   es **kein Gäste-WLAN und kein WLAN für die Fotobox selbst** – dann einen

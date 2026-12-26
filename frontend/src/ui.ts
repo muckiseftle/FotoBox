@@ -378,10 +378,10 @@ export function adminEvent(): CurrentEvent['event'] | null {
   return chosen;
 }
 
-/** The brand mark: a photo strip whose two photos slide out as an S. */
+/** The brand mark: two viewfinder corners around the lens, together an S. */
 export function brandMark(size = 28): SVGSVGElement {
   const svg = document.createElementNS(SVG_NS, 'svg');
-  svg.setAttribute('viewBox', '11 5 42 54');
+  svg.setAttribute('viewBox', '7 7 50 50');
   svg.style.height = `${size / 16}rem`;
   svg.style.width = 'auto';
   svg.setAttribute('aria-hidden', 'true');
@@ -391,12 +391,11 @@ export function brandMark(size = 28): SVGSVGElement {
     for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v);
     svg.append(el);
   };
-  part('path', { d: 'M20 14h31v14.5H20z', fill: '#ffd447' });
-  part('path', { d: 'M13 35.8h31v14.4H13z', fill: '#ff7a8a' });
   part('path', {
-    d: 'M17 6.5H49.5a1.5 1.5 0 0 1 1.5 1.5V14H20.5V28.25H51V53.5a4 4 0 0 1-4 4H14.5a1.5 1.5 0 0 1-1.5-1.5V50H43.5V35.75H13V10.5a4 4 0 0 1 4-4z',
+    d: 'M7 30V24A17 17 0 0 1 24 7H57V18H24A6 6 0 0 0 18 24V30zM57 34V40A17 17 0 0 1 40 57H7V46H40A6 6 0 0 0 46 40V34z',
     fill: '#f4f1f8',
   });
+  part('circle', { cx: '32', cy: '32', r: '9', fill: '#ffd447' });
   return svg;
 }
 
