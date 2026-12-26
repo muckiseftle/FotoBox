@@ -1,0 +1,179 @@
+#!/bin/bash
+# Findet Drucker und richtet sie in CUPS ein:
+#  - USB: Fotodrucker (Canon SELPHY, DNP, Mitsubishi …) mit Gutenprint,
+#    randlos und auf Foto eingestellt, sonst mit dem passenden Treiber,
+#  - Netzwerk: Fotodrucker, die sich per AirPrint melden (SELPHY im WLAN).
+# Läuft beim Start, beim Anstecken (udev) und auf Wunsch der Weboberfläche
+# (snapstation-printer-setup.path). Was dabei herauskam, steht für die Seite
+# "Kamera & Drucker" in printer-setup.json.
+set -u
+# Die Ausgaben von CUPS sind sonst übersetzt ("Gerät: URI = …").
+export LC_ALL=C
+
+state=${SNAP_STATE_DIR:-/var/lib/snapstation}
+sysfs=${SNAP_USB_SYSFS:-/sys/bus/usb/devices}
+backends=/usr/lib/cups/backend
+
+exec 9>/run/snapstation-printer-setup.lock
+flock 9
+# Vor der Suche: wer währenddessen noch einmal sucht, bekommt eine neue.
+rm -f "$state/printer-request"
+
+problem=
+
+finish() {
+    local tmp
+    if [ -d "$state" ]; then
+        tmp=$(mktemp "$state/.printer-setup.XXXXXX") || exit 0
+        jq -n --arg problem "$problem" --argjson time "$(date +%s)" \
+            '{time: $time, problem: (if $problem == "" then null else $problem end)}' >"$tmp"
+        chmod 644 "$tmp"
+        mv -f "$tmp" "$state/printer-setup.json"
+    fi
+    exit 0
+}
+
+# Angeschlossene USB-Drucker: "04a9:32db<Tab>Canon SELPHY CP1300"
+usb_printers() {
+    local i d maker product
+    for i in "$sysfs"/*:*; do
+        [ "$(cat "$i/bInterfaceClass" 2>/dev/null)" = 07 ] || continue
+        d=$sysfs/$(basename "${i%%:*}")
+        maker=$(cat "$d/manufacturer" 2>/dev/null)
+        product=$(cat "$d/product" 2>/dev/null)
+        case $product in "${maker%% *} "*) maker= ;; esac
+        printf '%s:%s\t%s\n' "$(cat "$d/idVendor")" "$(cat "$d/idProduct")" \
+            "$(sed 's/^ *//; s/ *$//' <<<"$maker $product")"
+    done | sort -u
+}
+
+# Was CUPS am USB sieht: "<Adresse><Tab><Modell>"
+usb_devices() {
+    local direct
+    direct=$(find "$backends" -name '*+usb' -printf ',%f')
+    lpinfo --timeout 15 --include-schemes "usb$direct" -l -v 2>/dev/null | awk '
+        /^Device: uri = / { uri = $4 }
+        /make-and-model = / { sub(/.*make-and-model = /, ""); if (uri ~ /:\/\//) print uri "\t" $0 }'
+}
+
+queue_uri() { lpstat -v 2>/dev/null | sed -n 's/^device for \([^:]*\): /\1\t/p'; }
+
+queue_name() { printf '%s' "$1" | tr -c 'A-Za-z0-9_-' '_' | sed 's/__*/_/g; s/^_//; s/_$//'; }
+
+# Treiber, der das Modell wirklich beim Namen nennt; Gutenprint zuerst.
+driver_for() {
+    local list
+    list=$(lpinfo --make-and-model "$1" -m 2>/dev/null | grep -F -i -- "$1")
+    { grep -m1 '^gutenprint' <<<"$list" || head -n1 <<<"$list"; } | awk '{print $1}'
+}
+
+make_default() {
+    lpstat -d 2>/dev/null | grep -q 'destination: ' || lpadmin -d "$1"
+}
+
+# Angehaltene Drucker (Papierstau, zwischendurch aus) wieder freigeben.
+resume() {
+    cupsenable "$1" 2>/dev/null
+    cupsaccept "$1" 2>/dev/null
+}
+
+# Fotopapier: ohne Rand, Bild füllt das Blatt.
+photo_settings() {
+    local options size
+    options=$(lpoptions -p "$1" -l 2>/dev/null)
+    if grep -q '^StpBorderless/' <<<"$options"; then
+        lpadmin -p "$1" -o StpBorderless=True -o StpiShrinkOutput=Crop -o StpImageType=Photo 2>/dev/null
+        return
+    fi
+    # Treiberlos: das randlose Format, am liebsten Postkarte (10 × 15 cm).
+    size=$(sed -n 's/^PageSize\/[^:]*: //p' <<<"$options" | tr ' ' '\n' | tr -d '*' | grep '\.Borderless$')
+    size=$(grep -m1 -i -E 'postcard|hagaki|4x6|100x148' <<<"$size" || head -n1 <<<"$size")
+    [ -z "$size" ] || lpadmin -p "$1" -o "PageSize=$size" 2>/dev/null
+}
+
+for _ in $(seq 30); do
+    lpstat -r 2>/dev/null | grep -q 'is running' && break
+    sleep 1
+done
+if ! lpstat -r 2>/dev/null | grep -q 'is running'; then
+    problem="Das Drucksystem (CUPS) läuft nicht. Bitte die Box neu starten."
+    finish
+fi
+
+plugged=$(usb_printers)
+found=
+[ -z "$plugged" ] || found=$(usb_devices)
+
+# SELPHY, die Gutenprint selbst anspricht, darf ipp-usb nicht belegen (siehe
+# /usr/share/ipp-usb/quirks/snapstation.conf). Ein schon laufendes ipp-usb hält
+# sie noch fest: neu starten, notfalls anhalten.
+if grep -q -i -E '^04a9:(327a|327b|32ae|32b1|32db)' <<<"$plugged" && ! grep -q '+usb://' <<<"$found"; then
+    for action in try-restart stop; do
+        systemctl is-active -q ipp-usb.service || break
+        echo "ipp-usb belegt den Fotodrucker: $action"
+        systemctl "$action" ipp-usb.service
+        sleep 2
+        found=$(usb_devices)
+        ! grep -q '+usb://' <<<"$found" || break
+    done
+    # Gerade erst eingeschaltet: noch einmal nachsehen.
+    grep -q '+usb://' <<<"$found" || { sleep 4; found=$(usb_devices); }
+fi
+
+while IFS=$'\t' read -r uri model; do
+    [ -n "$model" ] && [ "$model" != Unknown ] || continue
+    # Denselben Drucker nennt CUPS manchmal zweimal: der Gutenprint-Weg gilt.
+    case $uri in
+    usb://*) ! awk -F'\t' -v m="$model" '$1 ~ /\+usb:/ && $2 == m { f = 1 } END { exit !f }' <<<"$found" || continue ;;
+    esac
+    name=$(queue_uri | awk -F'\t' -v u="$uri" '$2 == u { print $1; exit }')
+    if [ -n "$name" ]; then
+        resume "$name"
+        make_default "$name"
+        continue
+    fi
+    driver=$(driver_for "$model")
+    if [ -z "$driver" ]; then
+        problem="$model ist angeschlossen, aber es gibt keinen Treiber dafür."
+        continue
+    fi
+    # Gibt es die Warteschlange schon mit einer anderen Adresse, wird sie
+    # umgestellt statt verdoppelt.
+    name=$(queue_name "$model")
+    echo "Richte $model ein: $uri ($driver)"
+    if ! error=$(lpadmin -p "$name" -E -v "$uri" -m "$driver" -D "$model" -o printer-error-policy=retry-job 2>&1); then
+        problem="$model ließ sich nicht einrichten: $(tail -n1 <<<"$error")"
+        continue
+    fi
+    photo_settings "$name"
+    make_default "$name"
+done <<<"$found"
+
+if [ -n "$plugged" ] && [ -z "$found" ] && [ -z "$problem" ]; then
+    # IPP-over-USB meldet sich über ipp-usb, nicht über die USB-Suche.
+    lpstat -e 2>/dev/null | grep -q . ||
+        problem="$(cut -f2 <<<"$plugged" | head -n1) ist angeschlossen, antwortet aber nicht. Drucker aus- und wieder einschalten."
+fi
+
+# Fotodrucker im WLAN. Bürodrucker im selben Netz bleiben außen vor; die Seite
+# "Kamera & Drucker" bietet sie trotzdem an.
+command -v ippfind >/dev/null || finish
+while IFS='|' read -r service model; do
+    grep -q -i -E 'selphy|hiti' <<<"$model" || continue
+    # Der Name im Netz bleibt gleich, die IP-Adresse nicht.
+    uri="dnssd://$(jq -rn --arg s "$service" '$s | @uri')._ipp._tcp.local/"
+    name=$(queue_uri | awk -F'\t' -v u="$uri" '$2 == u { print $1; exit }')
+    if [ -n "$name" ]; then
+        resume "$name"
+        continue
+    fi
+    # Derselbe Drucker hängt schon am USB-Kabel.
+    ! cut -f2 <<<"$found" | grep -q -F -x -- "$model" || continue
+    name=$(queue_name "$model WLAN")
+    echo "Richte $model im WLAN ein: $uri"
+    lpadmin -p "$name" -E -v "$uri" -m everywhere -D "$model (WLAN)" -o printer-error-policy=retry-job 2>/dev/null || continue
+    photo_settings "$name"
+    make_default "$name"
+done < <(ippfind -T 4 _ipp._tcp --exec echo '{service_name}|{txt_ty}' \; 2>/dev/null | sort -u)
+
+finish

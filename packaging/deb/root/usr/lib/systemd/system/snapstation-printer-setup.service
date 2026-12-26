@@ -1,0 +1,13 @@
+[Unit]
+Description=SnapStation: Drucker suchen und einrichten
+After=cups.service ipp-usb.service avahi-daemon.service
+Wants=cups.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/snapstation-os/printer-setup
+TimeoutStartSec=120
+
+[Install]
+WantedBy=multi-user.target

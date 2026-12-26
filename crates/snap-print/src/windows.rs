@@ -39,6 +39,8 @@ pub fn parse_printers(json: &str) -> Vec<PrinterInfo> {
                 is_default,
                 state,
                 message,
+                connected: true,
+                discovered: false,
             })
         })
         .collect()

@@ -123,7 +123,7 @@ export async function renderAdmin(app: HTMLElement): Promise<void> {
             'camera',
             'Kamera',
             cam === 'error' ? 'Störung – neu anstecken' : cam === 'disconnected' ? 'nicht verbunden' : s.camera.info.model,
-            cam === 'error' ? 'error' : cam === 'disconnected' ? 'warning' : 'success',
+            cam === 'error' ? 'error' : cam === 'disconnected' || s.camera.info.backend === 'mock' || s.camera.info.problem ? 'warning' : 'success',
             '#/devices',
           ),
           check(

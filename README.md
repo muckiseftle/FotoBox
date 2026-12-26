@@ -139,6 +139,9 @@ Vom Handy erreichst du die Box unter `http://<IP-des-Rechners>:8080`, wenn beide
 | macOS | ja | noch nicht | alle, die CUPS kennt |
 | Windows | ja | nein | alle installierten Drucker |
 
+Kameras und Fotodrucker wie die Canon SELPHY CP1300 erkennt die Fotobox beim Anstecken. Mehr dazu:
+[Kamera und Drucker](docs/kamera-drucker.md).
+
 SnapStation nimmt eine Spiegelreflex, wenn eine angeschlossen ist, sonst die Webcam. Ohne Kamera oder Drucker
 läuft alles mit einer Testkamera weiter, praktisch zum Einrichten zu Hause.
 </details>

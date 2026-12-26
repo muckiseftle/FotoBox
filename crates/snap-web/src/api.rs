@@ -31,6 +31,9 @@ pub async fn status(State(st): State<AppState>) -> Json<Value> {
     let setup_complete = settings::is_setup_complete(&st.db).await.unwrap_or(false);
     let event_name = event.map(|e| e.name).unwrap_or_default();
 
+    let chosen = crate::options::text(&st, settings::keys::PRINTER)
+        .await
+        .unwrap_or_default();
     // A hanging print system must not hang the dashboard.
     let printers = tokio::time::timeout(
         std::time::Duration::from_secs(2),
@@ -39,7 +42,7 @@ pub async fn status(State(st): State<AppState>) -> Json<Value> {
     .await
     .ok()
     .and_then(Result::ok)
-    .map_or(0, |p| p.len());
+    .map_or(0, |list| crate::print::usable_printers(&list, &chosen));
 
     Json(json!({
         "version": snap_core::VERSION,

@@ -6,9 +6,11 @@
 //!
 //! Backends implement [`CameraBackend`]. [`MockCamera`] runs on every platform
 //! (so the whole web/UI stack is developable on Windows/macOS), while the real
-//! gphoto2 DSLR backend is compiled only on Linux.
+//! gphoto2 DSLR backend is compiled only on Linux. [`finder`] decides which one
+//! is used and notices cameras that come and go.
 
 pub mod actor;
+mod finder;
 pub mod mjpeg;
 pub mod mock;
 pub mod webcam;
@@ -19,86 +21,52 @@ pub mod gphoto;
 use serde::Serialize;
 use std::sync::Arc;
 
-pub use actor::{spawn, CameraHandle, PreviewGuard};
+use actor::spawn;
+pub use actor::{CameraHandle, PreviewGuard};
 pub use mock::MockCamera;
 pub use webcam::WebcamCamera;
 
-/// Detect and spawn the best available camera backend.
+/// Which camera to use.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Preference {
+    /// A camera on USB first (Linux), otherwise this webcam.
+    Auto { webcam: u32 },
+    /// Always this webcam.
+    Webcam(u32),
+}
+
+impl Default for Preference {
+    fn default() -> Self {
+        Self::Auto { webcam: 0 }
+    }
+}
+
+/// Whether cameras can be driven over USB on this system.
+pub const TETHERING: bool = cfg!(target_os = "linux");
+
+/// Find and spawn the best camera. The actor keeps looking afterwards: a camera
+/// may be switched on, unplugged or swapped at any time.
 ///
-/// Auto-detection order: DSLR via gphoto2 (Linux) → **webcam** (all platforms) →
-/// mock. Override with `SNAP_CAMERA=mock|webcam|gphoto`. The webcam path is what
-/// makes SnapStation a real photo booth on Windows and macOS, not just Linux.
-pub fn spawn_auto() -> CameraHandle {
-    spawn(Box::new(detect_backend))
+/// Order: DSLR via gphoto2 (Linux) → webcam (all platforms) → test picture.
+/// Force one with `SNAP_CAMERA=mock|webcam|gphoto`.
+pub fn spawn_auto(preference: Preference) -> CameraHandle {
+    spawn(move || finder::Finder::new(preference))
 }
 
-/// Choose a camera backend. Runs on the actor thread (so non-Send SDK handles
-/// like the webcam are fine), and always returns something — falling back to the
-/// mock so the app keeps running even with no camera attached.
-fn detect_backend() -> Box<dyn CameraBackend> {
-    let choice = std::env::var("SNAP_CAMERA").unwrap_or_default();
-
-    match choice.as_str() {
-        "mock" => {
-            tracing::info!("camera: mock backend (SNAP_CAMERA=mock)");
-            return Box::new(MockCamera::new());
-        }
-        "webcam" => return open_webcam().unwrap_or_else(mock_fallback),
-        #[cfg(target_os = "linux")]
-        "gphoto" | "dslr" => return open_gphoto().unwrap_or_else(mock_fallback),
-        _ => {}
-    }
-
-    // Auto: prefer a tethered DSLR on Linux, then any webcam, then mock.
-    #[cfg(target_os = "linux")]
-    if let Some(b) = open_gphoto() {
-        return b;
-    }
-    if let Some(b) = open_webcam() {
-        return b;
-    }
-    mock_fallback()
-}
-
-fn mock_fallback() -> Box<dyn CameraBackend> {
-    tracing::warn!("camera: no real camera found; using mock backend");
-    Box::new(MockCamera::new())
-}
-
-fn open_webcam() -> Option<Box<dyn CameraBackend>> {
-    match webcam::WebcamCamera::open() {
-        Ok(cam) => {
-            tracing::info!("camera: using webcam backend");
-            Some(Box::new(cam))
-        }
-        Err(e) => {
-            tracing::warn!("camera: webcam unavailable ({e})");
-            None
-        }
-    }
-}
-
-#[cfg(target_os = "linux")]
-fn open_gphoto() -> Option<Box<dyn CameraBackend>> {
-    match gphoto::GPhotoCamera::detect() {
-        Ok(cam) => {
-            tracing::info!("camera: using gphoto2 DSLR backend");
-            Some(Box::new(cam))
-        }
-        Err(e) => {
-            tracing::warn!("camera: no DSLR detected ({e})");
-            None
-        }
-    }
+/// Only the test picture, whatever is connected (for tests).
+pub fn spawn_mock() -> CameraHandle {
+    spawn(finder::Finder::mock)
 }
 
 /// Static description of a connected camera.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct CameraInfo {
     pub model: String,
     pub port: String,
-    /// Which backend produced this camera: `"gphoto2"` or `"mock"`.
+    /// `"gphoto2"`, `"webcam"`, `"mock"` or `"none"`.
     pub backend: &'static str,
+    /// Why a connected camera is not in use, in plain words.
+    pub problem: Option<String>,
 }
 
 /// Coarse camera lifecycle state, broadcast to the UI for honest status.
@@ -125,11 +93,13 @@ pub type PreviewFrame = Option<Arc<Vec<u8>>>;
 
 #[derive(Debug, thiserror::Error)]
 pub enum CameraError {
-    #[error("no camera connected")]
+    #[error("Keine Kamera angeschlossen")]
     NotConnected,
-    #[error("the camera actor is no longer running")]
+    #[error("Der Kamera-Dienst läuft nicht mehr. Bitte die Box neu starten.")]
     ActorGone,
-    #[error("camera error: {0}")]
+    #[error("Die Kamera konnte nicht scharfstellen")]
+    NoFocus,
+    #[error("{0}")]
     Backend(String),
 }
 

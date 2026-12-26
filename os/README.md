@@ -196,7 +196,7 @@ aktuelle ThinkPads) und werden automatisch aktualisiert.
 | Firmware/BIOS | fwupd (Lenovo-Updates über LVFS) |
 | Mobilfunk | ModemManager (WWAN-Modems, soweit von Linux unterstützt) |
 | Kamera | DSLR/Systemkamera per USB (gPhoto2), USB-Webcams (UVC) |
-| Drucker | CUPS, Gutenprint (Canon SELPHY, DNP, Mitsubishi …), IPP-over-USB |
+| Drucker | CUPS, Gutenprint (Canon SELPHY, DNP, Mitsubishi …), IPP-over-USB, SELPHY auch im WLAN; [Details](../docs/kamera-drucker.md) |
 
 **Hinweis zur eingebauten Webcam:** Beim X13 **Gen 4 und neuer mit Intel-CPU**
 ist die eingebaute Kamera eine MIPI-Kamera (Intel IPU6), die unter Linux nur

@@ -34,6 +34,12 @@ Das Frontend wird nach `crates/snap-web/assets` gebaut und per `rust-embed` eing
   andere Seiten verweisen mit `linkRow()` darauf. Zeiten stehen gesammelt in `views/times.ts`.
 - Export übers Netzwerk: `export_link.rs` (`/e/<token>`, Ablauf, ZIP und Auswahl). Alle Gästeseiten außerhalb
   der PWA (`/d`, `/portal`, `/e`) teilen sich Gerüst und Farben aus `pages.rs`.
+- Kamera: `snap-camera/src/finder.rs` entscheidet (USB-Kamera → Webcam → Testbild) und wird vom Kamera-Thread alle 2 s
+  gefragt (Anstecken, Abziehen, Störung). USB-Liste aus sysfs: `snap-core/src/usb.rs`. Fehlertexte des Treibers übersetzt
+  `gphoto.rs`. Test ohne Kamera: `docs/kamera-drucker.md`.
+- Drucker: Root-Helfer `/usr/lib/snapstation-os/printer-setup` (im `.deb`; udev, Start, Pfad-Unit über
+  `SNAP_PRINTER_REQUEST`) richtet USB- und WLAN-Fotodrucker in CUPS ein, Ergebnis in `printer-setup.json`. Ausgaben von
+  Systemprogrammen immer mit `LC_ALL=C` lesen: Die Box läuft auf Deutsch, und `lpstat` übersetzt.
 - Netzwerk-Seite: `wifi.rs` (nmcli). Rechte für den Dienstbenutzer kommen aus
   `packaging/deb/root/usr/share/polkit-1/rules.d/50-snapstation.rules`.
 - Läuft der Server mit `SNAP_UPDATE_REQUEST`, installiert nicht die App sich selbst, sondern das

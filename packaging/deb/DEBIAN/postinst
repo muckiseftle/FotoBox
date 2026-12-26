@@ -5,11 +5,18 @@ if [ "$1" = configure ]; then
     mkdir -p /var/cache/snapstation-update
     # In einem chroot (Image-Bau) nur aktivieren, nicht starten.
     systemctl enable snapstation.service snapstation-update.path snapstation-update.timer \
-        snapstation-hotspot.path snapstation-hotspot.service >/dev/null 2>&1 || true
+        snapstation-hotspot.path snapstation-hotspot.service \
+        snapstation-printer-setup.path snapstation-printer-setup.service >/dev/null 2>&1 || true
     if [ -d /run/systemd/system ]; then
         systemctl daemon-reload || true
         systemctl restart snapstation.service || true
-        systemctl start snapstation-update.path snapstation-update.timer snapstation-hotspot.path || true
+        systemctl start snapstation-update.path snapstation-update.timer snapstation-hotspot.path \
+            snapstation-printer-setup.path || true
+        # Neue udev-Regel und Sperrliste für ipp-usb gelten sofort; danach
+        # Drucker einrichten, die schon angeschlossen sind.
+        udevadm control --reload >/dev/null 2>&1 || true
+        systemctl try-restart ipp-usb.service >/dev/null 2>&1 || true
+        systemctl start --no-block snapstation-printer-setup.service || true
         # Läuft die Kiosk-Anzeige noch ohne den durchsichtigen Startzeiger
         # (Update von <= 0.7.0), einmal neu starten.
         kiosk=$(systemctl show -p MainPID --value snapstation-kiosk.service 2>/dev/null || true)

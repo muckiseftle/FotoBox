@@ -1,12 +1,8 @@
-import { api, type CameraInfo, type PrinterInfo } from '../api';
+import { api, type CameraInfo, type PrinterInfo, type PrinterList } from '../api';
 import { field, section } from '../form';
+import { every } from '../lifecycle';
 import { options, saveOptions } from '../options';
 import { h, clear, cls, adminPage, busy, icon, label, statusLine, toast } from '../ui';
-
-const CAMERA_STATE: Record<string, [string, 'success' | 'warning' | 'error']> = {
-  error: ['Störung', 'error'],
-  disconnected: ['nicht verbunden', 'warning'],
-};
 
 export async function renderDevices(app: HTMLElement): Promise<void> {
   clear(app);
@@ -16,36 +12,97 @@ export async function renderDevices(app: HTMLElement): Promise<void> {
     adminPage(
       'devices',
       'Kamera & Drucker',
-      'Was an dieser Fotobox angeschlossen ist. Gilt für alle Events.',
+      'Was an dieser Fotobox angeschlossen ist. Gilt für alle Events. Neu Angestecktes erscheint hier von selbst.',
       section('Kamera', '', cameraBox),
       section('Drucker', '', printerBox),
     ),
   );
-  await Promise.all([loadCamera(cameraBox), loadPrinters(printerBox)]);
+  await Promise.all([watchCamera(cameraBox), watchPrinters(printerBox)]);
 }
 
-async function loadCamera(box: HTMLElement): Promise<void> {
+/** Never redraw under the operator's fingers. */
+const inUse = (box: HTMLElement) =>
+  box.contains(document.activeElement) && document.activeElement?.matches('select, input, [aria-busy="true"]');
+
+function notice(text: string, tone: 'warning' | 'error' = 'warning'): HTMLElement {
+  const line = statusLine('p');
+  line.show(text, tone);
+  line.classList.add('text-pretty');
+  return line;
+}
+
+// ---- Camera -----------------------------------------------------------------
+
+/** What is worth a redraw: another camera, a problem, an error. */
+const cameraKey = (c: Pick<CameraInfo, 'info' | 'state'>) =>
+  JSON.stringify([c.info, ['error', 'disconnected'].includes(c.state.state) ? c.state : 'ok']);
+
+async function watchCamera(box: HTMLElement): Promise<void> {
+  let shown = await loadCamera(box);
+  let asking = false;
+  every(2_500, () => {
+    if (asking || inUse(box)) return;
+    asking = true;
+    void api
+      .status()
+      .then(async (s) => {
+        if (cameraKey(s.camera) !== shown) shown = await loadCamera(box);
+      })
+      .catch(() => undefined)
+      .finally(() => (asking = false));
+  });
+}
+
+function cameraStatus(cam: CameraInfo): HTMLElement {
+  const line = statusLine('p');
+  if (cam.info.backend === 'mock') line.show('Keine Kamera gefunden. Die Fotobox zeigt nur ein Testbild.', 'warning');
+  else if (cam.info.backend === 'none' || cam.state.state === 'disconnected') line.show('Keine Kamera angeschlossen.', 'warning');
+  else if (cam.state.state === 'error') line.show(`${cam.info.model} – ${cam.state.message || 'Störung'}`, 'error');
+  else line.show(`${cam.info.model} – bereit`, 'success');
+  return line;
+}
+
+function cameraHelp(cam: CameraInfo): HTMLElement {
+  const steps = cam.tethering
+    ? [
+        'Kamera einschalten und mit einem Datenkabel direkt an die Fotobox stecken. Reine Ladekabel gehen nicht.',
+        'Moduswahlrad auf P, S, A oder M stellen, nicht auf Automatik, Effekte oder Video.',
+        'WLAN und Bluetooth (bei Nikon: SnapBridge) in der Kamera ausschalten.',
+        'Akku laden oder ein Netzteil benutzen. Bei leerem Akku startet das Livebild nicht.',
+      ]
+    : [
+        'Direkt per USB arbeiten Spiegelreflex- und Systemkameras nur mit SnapStation-OS oder Linux.',
+        'Auf diesem Computer geht es über die Webcam-Software des Herstellers, zum Beispiel „Nikon Webcam Utility“. Die Kamera erscheint dann oben als Webcam.',
+        'Oder über den HDMI-Ausgang der Kamera und einen HDMI-USB-Adapter.',
+      ];
+  return h(
+    'details',
+    { class: 'group' },
+    h('summary', { class: 'flex min-h-11 w-fit cursor-pointer items-center text-slate-300' }, 'Spiegelreflexkamera wird nicht gefunden?'),
+    h('ul', { class: 'list-disc space-y-1.5 pl-5 pt-1 text-slate-300 text-pretty' }, ...steps.map((s) => h('li', {}, s))),
+  );
+}
+
+async function loadCamera(box: HTMLElement): Promise<string> {
   let cam: CameraInfo;
   try {
     cam = await api.getCamera();
   } catch (e) {
-    box.replaceChildren(h('p', { class: 'text-red-400' }, e instanceof Error ? e.message : String(e)));
-    return;
+    box.replaceChildren(notice(e instanceof Error ? e.message : String(e), 'error'));
+    return '';
   }
-  const state = statusLine('p');
-  const [text, tone] = CAMERA_STATE[cam.state.state] ?? ['bereit', 'success' as const];
-  state.show(`${cam.info.model} – ${text}`, tone);
 
-  const detect = h('button', { type: 'button', class: cls.ghost + ' mt-4' }, ...label('Kamera neu suchen', 'refresh')) as HTMLButtonElement;
+  const detect = h('button', { type: 'button', class: cls.ghost }, ...label('Kamera neu suchen', 'refresh')) as HTMLButtonElement;
   detect.addEventListener('click', () =>
     void busy(detect, async () => {
       try {
-        const r = await api.detectCamera();
-        toast(`Gefunden: ${r.info.model}`);
-        await loadCamera(box);
+        const { info } = await api.detectCamera();
+        const found = !['mock', 'none'].includes(info.backend);
+        toast(found ? `Gefunden: ${info.model}` : 'Keine Kamera gefunden', found ? undefined : 'error');
       } catch (e) {
-        state.show(e instanceof Error ? e.message : 'Keine Kamera gefunden', 'error');
+        toast(e instanceof Error ? e.message : 'Keine Kamera gefunden', 'error');
       }
+      await loadCamera(box);
     }),
   );
   const sel = h(
@@ -54,51 +111,107 @@ async function loadCamera(box: HTMLElement): Promise<void> {
       class: cls.input,
       onchange: async () => {
         try {
-          await api.setCamera(Number(sel.value) || 0);
+          await api.setCamera(sel.value === '' ? null : Number(sel.value));
           toast('Gespeichert');
-          await loadCamera(box);
         } catch (e) {
           toast(e instanceof Error ? e.message : 'Nicht gespeichert', 'error');
         }
+        await loadCamera(box);
       },
     },
-    ...cam.available.map((c) => h('option', { value: String(c.index) }, c.name)),
+    h('option', { value: '' }, cam.tethering ? 'Automatisch (Kamera per USB, sonst Webcam)' : 'Automatisch'),
+    ...cam.available.map((c) => h('option', { value: String(c.index) }, `Webcam: ${c.name}`)),
   ) as HTMLSelectElement;
-  sel.value = String(cam.camera_index);
+  sel.value = cam.camera_index === null ? '' : String(cam.camera_index);
+  if (sel.selectedIndex < 0) sel.value = '';
+
   box.replaceChildren(
     h(
       'div',
       { class: 'space-y-4' },
-      state,
-      cam.available.length > 1 ? field('Diese Kamera benutzen', sel) : '',
+      cameraStatus(cam),
+      cam.info.problem ? notice(cam.info.problem) : '',
+      cam.available.length ? field('Diese Kamera benutzen', sel) : '',
       detect,
+      cam.info.backend === 'gphoto2' ? '' : cameraHelp(cam),
     ),
   );
+  return cameraKey(cam);
 }
 
-async function loadPrinters(box: HTMLElement): Promise<void> {
+// ---- Printer ----------------------------------------------------------------
+
+const ready = (list: PrinterInfo[]) => list.some((p) => p.connected && !p.discovered);
+
+/** Queue names have no spaces: "Canon_SELPHY_CP1300". */
+const printerName = (p: PrinterInfo) => p.name.replace(/_+/g, ' ');
+
+async function watchPrinters(box: HTMLElement): Promise<void> {
+  let shown = '';
+  let searching = false;
+  let last: PrinterList | null = null;
+  const show = (data: PrinterList | null, failed = '') => {
+    const key = JSON.stringify([data, failed, searching]);
+    if (key === shown) return;
+    shown = key;
+    last = data;
+    drawPrinters(box, data, failed || (searching ? 'Drucker werden gesucht und eingerichtet …' : ''), search);
+  };
+  const ask = async (request: () => Promise<PrinterList>) => {
+    try {
+      show(await request());
+    } catch (e) {
+      show(null, e instanceof Error ? e.message : String(e));
+    }
+  };
+  const search = async () => {
+    if (searching) return;
+    searching = true;
+    show(last);
+    await ask(async () => {
+      try {
+        return await api.searchPrinters();
+      } finally {
+        searching = false;
+      }
+    });
+  };
+
+  await ask(api.printers);
+  let asking = false;
+  every(3_000, () => {
+    if (asking || searching || inUse(box)) return;
+    asking = true;
+    void ask(api.printers).finally(() => (asking = false));
+  });
+  // Nothing usable yet: do not wait for the button.
+  if (last && !ready((last as PrinterList).printers)) void search();
+}
+
+function drawPrinters(box: HTMLElement, data: PrinterList | null, failed: string, search: () => Promise<void>): void {
   const o = options();
-  let list: PrinterInfo[] = [];
-  let failed = '';
-  try {
-    list = (await api.printers()).printers;
-  } catch (e) {
-    failed = e instanceof Error ? e.message : String(e);
-  }
+  const list = data?.printers ?? [];
   const again = h('button', { type: 'button', class: cls.ghost }, ...label('Drucker neu suchen', 'refresh')) as HTMLButtonElement;
-  again.addEventListener('click', () => void busy(again, () => loadPrinters(box)));
+  again.addEventListener('click', () =>
+    void busy(again, async () => {
+      await search();
+      toast('Suche beendet');
+    }),
+  );
+  const problem = data?.problem ? notice(data.problem) : '';
 
   if (!list.length) {
     box.replaceChildren(
       h(
         'div',
         { class: 'space-y-4' },
-        h(
-          'p',
-          { class: 'flex items-start gap-2 text-slate-300 text-pretty' },
-          icon('printer', 20, 'mt-0.5 shrink-0'),
-          failed || 'Kein Drucker gefunden. Einschalten, per USB anstecken und neu suchen.',
-        ),
+        problem ||
+          h(
+            'p',
+            { class: 'flex items-start gap-2 text-slate-300 text-pretty' },
+            icon('printer', 20, 'mt-0.5 shrink-0'),
+            failed || 'Kein Drucker gefunden. Einschalten und per USB anstecken, er wird dann von selbst eingerichtet.',
+          ),
         again,
       ),
     );
@@ -107,8 +220,8 @@ async function loadPrinters(box: HTMLElement): Promise<void> {
   const sel = h(
     'select',
     { class: cls.input, onchange: () => void saveOptions({ printer: sel.value }) },
-    h('option', { value: '' }, 'Automatisch (Standarddrucker)'),
-    ...list.map((p) => h('option', { value: p.name }, p.name)),
+    h('option', { value: '' }, 'Automatisch (der angesteckte Drucker)'),
+    ...list.map((p) => h('option', { value: p.name }, printerName(p))),
   ) as HTMLSelectElement;
   sel.value = list.some((p) => p.name === o?.printer) ? (o?.printer ?? '') : '';
   const media = h('input', {
@@ -129,13 +242,14 @@ async function loadPrinters(box: HTMLElement): Promise<void> {
         { class: 'space-y-1' },
         ...list.map((p) => {
           const line = statusLine('span');
-          const bad = p.state === 'stopped';
-          line.show(`${p.name} – ${p.message}`, bad ? 'error' : p.state === 'unknown' ? 'warning' : 'success');
+          const tone = p.state === 'stopped' ? 'error' : p.state === 'unknown' ? 'warning' : p.discovered ? 'info' : 'success';
+          line.show(`${printerName(p)} – ${p.message}`, tone);
           return h('li', {}, line);
         }),
       ),
+      problem,
       field('Diesen Drucker benutzen', sel),
-      field('Papierformat', media, 'CUPS-Name, zum Beispiel om_4x6_4x6in für 10 × 15 cm. Meistens reicht leer.'),
+      field('Papierformat', media, 'Leer lassen: Fotodrucker werden passend zum Papier und randlos eingerichtet.'),
       again,
     ),
   );

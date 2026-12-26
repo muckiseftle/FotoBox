@@ -65,6 +65,8 @@ pub mod keys {
     pub const COUNTDOWN_SOUND: &str = "countdown_sound";
     /// Mirror the live preview (selfie view); captured photo stays un-mirrored.
     pub const MIRROR_PREVIEW: &str = "mirror_preview";
+    /// `auto` (a camera on USB first, else a webcam) or `webcam`.
+    pub const CAMERA_SOURCE: &str = "camera_source";
     /// Which webcam index to use when several are present.
     pub const CAMERA_INDEX: &str = "camera_index";
     /// Live-preview mode: `live` (always), `on_demand` (only after pressing the

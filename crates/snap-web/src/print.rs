@@ -11,7 +11,12 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use snap_core::models::{print_jobs, Photo};
 use snap_core::settings::keys;
-use snap_print::{JobState, PrintError, PrintOptions};
+use snap_print::{JobState, PrintError, PrintOptions, PrinterInfo};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+/// Longest wait for the system's printer search.
+const SEARCH_SECONDS: u32 = 45;
 
 struct PrintSettings {
     printer: String,
@@ -37,13 +42,72 @@ fn job_state_str(s: JobState) -> &'static str {
     }
 }
 
+/// Asks the system to search for printers and set them up
+/// (`snapstation-printer-setup.path`). Without it there is only what CUPS has.
+fn setup_request() -> Option<PathBuf> {
+    std::env::var_os("SNAP_PRINTER_REQUEST").map(PathBuf::from)
+}
+
+/// What the last search by the system had to say.
+fn setup_result(request: &Path) -> PathBuf {
+    request.with_file_name("printer-setup.json")
+}
+
+async fn printer_view(st: &AppState) -> Result<Json<Value>, ApiError> {
+    let printers = st.printer.list_printers().await.map_err(print_err)?;
+    let mut problem = Value::Null;
+    if let Some(request) = setup_request() {
+        // An old complaint is void once a printer works.
+        if !printers.iter().any(|p| p.connected && !p.discovered) {
+            if let Ok(json) = tokio::fs::read(setup_result(&request)).await {
+                problem = serde_json::from_slice::<Value>(&json)
+                    .map_or(Value::Null, |v| v["problem"].clone());
+            }
+        }
+    }
+    Ok(Json(json!({
+        "printers": printers,
+        "problem": problem,
+        "setup": setup_request().is_some(),
+    })))
+}
+
 /// Detected printers.
 pub async fn printers(
     _admin: AdminAuth,
     State(st): State<AppState>,
 ) -> Result<Json<Value>, ApiError> {
-    let printers = st.printer.list_printers().await.map_err(print_err)?;
-    Ok(Json(json!({ "printers": printers })))
+    printer_view(&st).await
+}
+
+/// Search for printers, set up new ones and return the list.
+pub async fn search(
+    _admin: AdminAuth,
+    State(st): State<AppState>,
+) -> Result<Json<Value>, ApiError> {
+    if let Some(request) = setup_request() {
+        let result = setup_result(&request);
+        let modified = || std::fs::metadata(&result).and_then(|m| m.modified()).ok();
+        let before = modified();
+        tokio::fs::write(&request, b"").await?;
+        // The helper removes the request when it starts and writes the result
+        // when it is done.
+        for _ in 0..SEARCH_SECONDS * 4 {
+            tokio::time::sleep(Duration::from_millis(250)).await;
+            if !request.exists() && modified() != before {
+                break;
+            }
+        }
+    }
+    printer_view(&st).await
+}
+
+/// How many printers guests could print on right now.
+pub(crate) fn usable_printers(printers: &[PrinterInfo], chosen: &str) -> usize {
+    printers
+        .iter()
+        .filter(|p| p.connected && (!p.discovered || p.name == chosen))
+        .count()
 }
 
 #[derive(Deserialize)]
@@ -107,22 +171,19 @@ async fn do_print(st: &AppState, photo: &Photo, wanted: Option<u32>) -> Result<V
     let settings = load_settings(st).await?;
 
     let available = st.printer.list_printers().await.map_err(print_err)?;
-    if available.is_empty() {
+    let Some(target) = snap_print::choose(&available, &settings.printer) else {
         return Err(ApiError::new(
             StatusCode::SERVICE_UNAVAILABLE,
             "kein Drucker verfügbar",
         ));
-    }
-    let target = if !settings.printer.is_empty() {
-        settings.printer.clone()
-    } else {
-        available
-            .iter()
-            .find(|p| p.is_default)
-            .or_else(|| available.first())
-            .map(|p| p.name.clone())
-            .unwrap_or_default()
     };
+    if !target.connected {
+        return Err(ApiError::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Der Drucker ist ausgeschaltet oder nicht angesteckt",
+        ));
+    }
+    let target = target.name.clone();
 
     if settings.limit > 0 {
         let made = print_jobs::count_for_photo(&st.db, photo.id).await?;

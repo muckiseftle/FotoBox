@@ -5,12 +5,21 @@ export interface CameraState {
   message?: string;
 }
 
+export interface CameraModel {
+  model: string;
+  port: string;
+  /** gphoto2 (camera on USB) | webcam | mock (test picture) | none */
+  backend: string;
+  /** Why a connected camera is not in use, in plain words. */
+  problem: string | null;
+}
+
 export interface Status {
   version: string;
   setup_complete: boolean;
   event_name: string;
   camera: {
-    info: { model: string; port: string; backend: string };
+    info: CameraModel;
     state: CameraState;
   };
   photo_count: number;
@@ -70,6 +79,16 @@ export interface PrinterInfo {
   is_default: boolean;
   state: 'idle' | 'printing' | 'stopped' | 'unknown';
   message: string;
+  /** False when known to be unplugged or switched off. */
+  connected: boolean;
+  /** Announced on the network, but not set up on this box. */
+  discovered: boolean;
+}
+
+export interface PrinterList {
+  printers: PrinterInfo[];
+  /** What kept the system from setting up a connected printer. */
+  problem: string | null;
 }
 
 export interface PrintJobView {
@@ -178,10 +197,13 @@ export interface EmailSettings {
 }
 
 export interface CameraInfo {
-  info: { model: string; port: string; backend: string };
-  state: { state: string; message?: string };
-  camera_index: number;
+  info: CameraModel;
+  state: CameraState;
+  /** The webcam chosen by hand, or null for "automatic". */
+  camera_index: number | null;
   available: { index: number; name: string }[];
+  /** Whether cameras can be driven over USB on this system. */
+  tethering: boolean;
 }
 
 /** Guest WiFi state: off | manual (QR only) | pending | active | error. */
@@ -441,9 +463,9 @@ export const api = {
 
   // Camera / capture settings
   getCamera: () => request<CameraInfo>('/api/camera'),
-  setCamera: (camera_index: number) => request<{ ok: boolean }>('/api/camera', json('POST', { camera_index })),
+  setCamera: (camera_index: number | null) => request<{ ok: boolean }>('/api/camera', json('POST', { camera_index })),
   detectCamera: () =>
-    request<{ info: { model: string; port: string; backend: string } }>('/api/camera/detect', {
+    request<{ info: CameraModel }>('/api/camera/detect', {
       method: 'POST',
     }),
 
@@ -508,7 +530,9 @@ export const api = {
     request<{ ok: boolean }>(`/api/backgrounds/${ulid}`, { method: 'DELETE' }),
 
   // Printing
-  printers: () => request<{ printers: PrinterInfo[] }>('/api/printers'),
+  printers: () => request<PrinterList>('/api/printers'),
+  /** Search and set up new printers; takes some seconds. */
+  searchPrinters: () => request<PrinterList>('/api/printers/search', { method: 'POST' }),
   print: (token: string, copies?: number) =>
     request<{ ok: boolean; job_id: number; printer: string; status: string }>('/api/print', json('POST', { token, copies })),
   printJobs: () => request<{ jobs: PrintJobView[] }>('/api/print/jobs'),

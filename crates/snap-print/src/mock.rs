@@ -44,6 +44,8 @@ pub fn list() -> Vec<PrinterInfo> {
                 is_default: true,
                 state: PrinterState::Stopped,
                 message,
+                connected: true,
+                discovered: false,
             }]
         }
         None => vec![PrinterInfo {
@@ -51,6 +53,8 @@ pub fn list() -> Vec<PrinterInfo> {
             is_default: true,
             state: PrinterState::Idle,
             message: "bereit".to_string(),
+            connected: true,
+            discovered: false,
         }],
     }
 }

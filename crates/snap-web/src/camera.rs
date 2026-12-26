@@ -10,13 +10,23 @@ use axum::http::StatusCode;
 use axum::Json;
 use serde::Deserialize;
 use serde_json::{json, Value};
+use snap_camera::Preference;
 use snap_core::settings::{self, keys};
+use snap_core::Db;
 
-async fn selected_index(st: &AppState) -> Result<i64, ApiError> {
-    Ok(settings::get_or(&st.db, keys::CAMERA_INDEX, "0")
-        .await?
-        .parse()
-        .unwrap_or(0))
+/// The stored choice. Boxes from before 0.7.2 only know an index: there it is
+/// the webcam to fall back to, never a reason to ignore a real camera.
+pub async fn preference(db: &Db) -> Preference {
+    let get = |key| settings::get_or(db, key, "");
+    let webcam = get(keys::CAMERA_INDEX)
+        .await
+        .ok()
+        .and_then(|i| i.parse().ok())
+        .unwrap_or(0);
+    match get(keys::CAMERA_SOURCE).await.as_deref() {
+        Ok("webcam") => Preference::Webcam(webcam),
+        _ => Preference::Auto { webcam },
+    }
 }
 
 /// Public: live status and the list of available cameras.
@@ -29,48 +39,55 @@ pub async fn get_camera(State(st): State<AppState>) -> Result<Json<Value>, ApiEr
         .into_iter()
         .map(|(index, name)| json!({ "index": index, "name": name }))
         .collect();
+    let camera_index = match preference(&st.db).await {
+        Preference::Auto { .. } => None,
+        Preference::Webcam(i) => Some(i),
+    };
     Ok(Json(json!({
         "info": st.camera.info(),
         "state": state,
-        "camera_index": selected_index(&st).await?,
+        "camera_index": camera_index,
         "available": available,
+        "tethering": snap_camera::TETHERING,
     })))
 }
 
 #[derive(Deserialize)]
 pub struct CameraChoice {
-    camera_index: i64,
+    /// A webcam, or nothing for "automatic".
+    camera_index: Option<u32>,
 }
 
-/// Admin: use another webcam.
+/// Admin: use a certain webcam, or let the box choose.
 pub async fn set_camera(
     _admin: AdminAuth,
     State(st): State<AppState>,
     Json(req): Json<CameraChoice>,
 ) -> Result<Json<Value>, ApiError> {
-    let prev = selected_index(&st).await?;
-    let idx = req.camera_index.clamp(0, 64);
-    settings::set(&st.db, keys::CAMERA_INDEX, &idx.to_string()).await?;
-    if idx != prev {
-        st.camera.use_webcam(idx as u32).await.map_err(|e| {
-            ApiError::new(
-                StatusCode::SERVICE_UNAVAILABLE,
-                format!("Kamera-Wechsel fehlgeschlagen: {e}"),
-            )
-        })?;
-    }
-    Ok(Json(json!({ "ok": true })))
+    let wanted = match req.camera_index {
+        Some(i) => Preference::Webcam(i.min(64)),
+        None => Preference::default(),
+    };
+    let info = st.camera.prefer(wanted).await.map_err(unavailable)?;
+    // Stored only once it works.
+    let (source, index) = match wanted {
+        Preference::Auto { webcam } => ("auto", webcam),
+        Preference::Webcam(i) => ("webcam", i),
+    };
+    settings::set(&st.db, keys::CAMERA_SOURCE, source).await?;
+    settings::set(&st.db, keys::CAMERA_INDEX, &index.to_string()).await?;
+    Ok(Json(json!({ "ok": true, "info": info })))
 }
 
-/// Admin: re-probe the camera and return its info.
+/// Admin: search again and return what is used now.
 pub async fn detect_camera(
     _admin: AdminAuth,
     State(st): State<AppState>,
 ) -> Result<Json<Value>, ApiError> {
-    let info = st
-        .camera
-        .detect()
-        .await
-        .map_err(|e| ApiError::new(StatusCode::SERVICE_UNAVAILABLE, e.to_string()))?;
+    let info = st.camera.detect().await.map_err(unavailable)?;
     Ok(Json(json!({ "info": info })))
+}
+
+fn unavailable(e: snap_camera::CameraError) -> ApiError {
+    ApiError::new(StatusCode::SERVICE_UNAVAILABLE, e.to_string())
 }

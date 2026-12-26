@@ -35,6 +35,8 @@ use axum::response::Response;
 use axum::routing::{get, post};
 use axum::Router;
 use snap_camera::CameraHandle;
+
+pub use camera::preference as camera_preference;
 use snap_core::{Config, Db};
 use snap_print::PrintService;
 use std::net::SocketAddr;
@@ -107,6 +109,7 @@ pub fn router(state: AppState) -> Router {
         .route("/chroma/preview", post(chroma::preview))
         .route("/chroma/background", post(chroma::select_background))
         .route("/printers", get(print::printers))
+        .route("/printers/search", post(print::search))
         .route("/print", post(print::print_photo))
         .route("/print/jobs", get(print::jobs))
         .route(

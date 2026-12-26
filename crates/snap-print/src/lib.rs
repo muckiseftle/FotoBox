@@ -16,6 +16,20 @@ mod windows;
 
 pub use cups::map_reason;
 
+/// The printer to use: the chosen one, or automatically the default – unless
+/// that one is off while another is ready.
+pub fn choose<'a>(printers: &'a [PrinterInfo], wanted: &str) -> Option<&'a PrinterInfo> {
+    let own = || printers.iter().filter(|p| !p.discovered);
+    let ready = || own().filter(|p| p.connected);
+    printers
+        .iter()
+        .find(|p| !wanted.is_empty() && p.name == wanted)
+        .or_else(|| ready().find(|p| p.is_default))
+        .or_else(|| ready().next())
+        .or_else(|| own().find(|p| p.is_default))
+        .or_else(|| own().next())
+}
+
 use serde::Serialize;
 use std::path::Path;
 use tokio::sync::Mutex;
@@ -36,6 +50,11 @@ pub struct PrinterInfo {
     pub state: PrinterState,
     /// Human-readable status / fault, e.g. "bereit" or "Drucker meldet: kein Papier".
     pub message: String,
+    /// False when the printer is known to be unplugged or switched off.
+    pub connected: bool,
+    /// Announced on the network but not set up on this box. Only used when
+    /// chosen by hand – photos must not end up on the office printer.
+    pub discovered: bool,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
@@ -147,5 +166,42 @@ impl PrintService {
                 Ok(mock::job_status(&guard, job_id))
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn printer(name: &str, is_default: bool, connected: bool) -> PrinterInfo {
+        PrinterInfo {
+            name: name.into(),
+            is_default,
+            state: PrinterState::Idle,
+            message: String::new(),
+            connected,
+            discovered: false,
+        }
+    }
+
+    #[test]
+    fn automatic_prefers_a_printer_that_is_on() {
+        let list = [
+            printer("Office", true, false),
+            printer("Canon_SELPHY_CP1300", false, true),
+        ];
+        assert_eq!(choose(&list, "").unwrap().name, "Canon_SELPHY_CP1300");
+        // Chosen by hand: no surprise on another printer.
+        assert_eq!(choose(&list, "Office").unwrap().name, "Office");
+        // The chosen one was removed: automatic again.
+        assert_eq!(choose(&list, "Gone").unwrap().name, "Canon_SELPHY_CP1300");
+        assert_eq!(choose(&list[..1], "").unwrap().name, "Office");
+        assert!(choose(&[], "").is_none());
+
+        let mut office = printer("Office_WiFi", false, true);
+        office.discovered = true;
+        let list = [office];
+        assert!(choose(&list, "").is_none());
+        assert_eq!(choose(&list, "Office_WiFi").unwrap().name, "Office_WiFi");
     }
 }

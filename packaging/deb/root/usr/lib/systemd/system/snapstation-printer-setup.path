@@ -1,0 +1,8 @@
+[Unit]
+Description=SnapStation: Druckersuche aus der Weboberfläche
+
+[Path]
+PathExists=/var/lib/snapstation/printer-request
+
+[Install]
+WantedBy=multi-user.target

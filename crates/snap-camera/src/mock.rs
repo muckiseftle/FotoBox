@@ -24,9 +24,10 @@ impl Default for MockCamera {
 impl CameraBackend for MockCamera {
     fn info(&self) -> CameraInfo {
         CameraInfo {
-            model: "SnapStation Mock Camera".to_string(),
+            model: "Testbild (keine Kamera)".to_string(),
             port: "mock://0".to_string(),
             backend: "mock",
+            problem: None,
         }
     }
 
