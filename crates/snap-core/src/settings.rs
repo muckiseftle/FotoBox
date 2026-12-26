@@ -40,6 +40,8 @@ pub mod keys {
     pub const PRINT_MEDIA: &str = "print_media";
     /// Print brighter than on screen, in thirds of a stop.
     pub const PRINT_BRIGHTNESS: &str = "print_brightness";
+    /// Steps against the blue tint of photo printers.
+    pub const PRINT_WARMTH: &str = "print_warmth";
     /// `"true"` to print automatically after each capture.
     pub const AUTO_PRINT: &str = "auto_print";
     /// Maximum prints per photo (0 = unlimited).

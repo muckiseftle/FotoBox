@@ -7,6 +7,7 @@
 
 pub mod chroma;
 pub mod light;
+pub mod proof;
 pub use chroma::{analyze, composite, matte, Calibration, ChromaKey};
 
 use image::{DynamicImage, ImageEncoder};

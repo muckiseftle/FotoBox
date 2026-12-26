@@ -115,6 +115,7 @@ pub fn router(state: AppState) -> Router {
         .route("/printers/search", post(print::search))
         .route("/print", post(print::print_photo))
         .route("/print/jobs", get(print::jobs))
+        .route("/print/proof", get(print::proof_fields).post(print::proof))
         .route(
             "/backgrounds",
             get(chroma::list_backgrounds).post(chroma::upload_background),

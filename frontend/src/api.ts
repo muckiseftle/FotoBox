@@ -171,10 +171,17 @@ export interface Options {
   print_media?: string;
   /** Thirds of a stop, on paper only. */
   print_brightness: number;
+  /** Steps against the blue tint of photo printers. */
+  print_warmth: number;
   keyboard_mode: 'auto' | 'on' | 'off';
   ui_scale: 'normal' | 'large' | 'xlarge';
   pointer_hide_seconds: number;
   admin_lock_minutes: number;
+}
+
+export interface ProofField {
+  brightness: number;
+  warmth: number;
 }
 
 export interface SystemInfo {
@@ -600,6 +607,10 @@ export const api = {
   searchPrinters: () => request<PrinterList>('/api/printers/search', { method: 'POST' }),
   print: (token: string, copies?: number) =>
     request<{ ok: boolean; job_id: number; printer: string; status: string }>('/api/print', json('POST', { token, copies })),
+  /** What the numbered fields of the proof sheet stand for. */
+  proofFields: () => request<{ fields: ProofField[] }>('/api/print/proof'),
+  /** Print the event's latest photo in all these versions on one sheet. */
+  printProof: () => request<{ ok: boolean; printer: string }>('/api/print/proof', { method: 'POST' }),
   printJobs: () => request<{ jobs: PrintJobView[] }>('/api/print/jobs'),
 
   // Sharing

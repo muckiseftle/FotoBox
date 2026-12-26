@@ -7,6 +7,7 @@ use crate::state::AppState;
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::Json;
+use image::RgbImage;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use snap_core::models::{print_jobs, Photo};
@@ -165,11 +166,8 @@ async fn load_settings(st: &AppState) -> Result<PrintSettings, ApiError> {
     })
 }
 
-/// Submit a print for a photo, enforcing the limit and recording the job.
-/// Honest failures (e.g. "kein Papier") are stored and returned as errors.
-async fn do_print(st: &AppState, photo: &Photo, wanted: Option<u32>) -> Result<Value, ApiError> {
-    let settings = load_settings(st).await?;
-
+/// The printer to use right now.
+async fn target(st: &AppState, settings: &PrintSettings) -> Result<String, ApiError> {
     let available = st.printer.list_printers().await.map_err(print_err)?;
     let Some(target) = snap_print::choose(&available, &settings.printer) else {
         return Err(ApiError::new(
@@ -183,7 +181,15 @@ async fn do_print(st: &AppState, photo: &Photo, wanted: Option<u32>) -> Result<V
             "Der Drucker ist ausgeschaltet oder nicht angesteckt",
         ));
     }
-    let target = target.name.clone();
+    Ok(target.name.clone())
+}
+
+/// Submit a print for a photo, enforcing the limit and recording the job.
+/// Honest failures (e.g. "kein Papier") are stored and returned as errors.
+async fn do_print(st: &AppState, photo: &Photo, wanted: Option<u32>) -> Result<Value, ApiError> {
+    let settings = load_settings(st).await?;
+
+    let target = target(st, &settings).await?;
 
     if settings.limit > 0 {
         let made = print_jobs::count_for_photo(&st.db, photo.id).await?;
@@ -204,18 +210,20 @@ async fn do_print(st: &AppState, photo: &Photo, wanted: Option<u32>) -> Result<V
         fit: true,
     };
     let original = st.config.photos_dir.join(&photo.original_path);
-    let brighter = crate::options::int(st, keys::PRINT_BRIGHTNESS).await?;
-    let copy = if brighter == 0 {
+    let look = (
+        crate::options::int(st, keys::PRINT_BRIGHTNESS).await?,
+        crate::options::int(st, keys::PRINT_WARMTH).await?,
+    );
+    let copy = if look == (0, 0) {
         None
     } else {
-        let to = std::env::temp_dir().join(format!(
-            "snapstation-print-{}.jpg",
-            snap_core::ids::new_ulid()
-        ));
-        match brighter_copy(original.clone(), to.clone(), brighter).await {
-            Ok(()) => Some(to),
+        let adapt = move |img: &mut RgbImage| {
+            snap_imaging::light::for_paper(img, look.0, look.1);
+        };
+        match paper_copy(original.clone(), adapt).await {
+            Ok(to) => Some(to),
             Err(e) => {
-                tracing::warn!("print: no brighter copy: {e}");
+                tracing::warn!("print: no copy for paper: {e}");
                 None
             }
         }
@@ -249,19 +257,75 @@ async fn do_print(st: &AppState, photo: &Photo, wanted: Option<u32>) -> Result<V
     }
 }
 
-async fn brighter_copy(from: PathBuf, to: PathBuf, thirds: i64) -> Result<(), String> {
+/// A temporary copy of a photo, changed for printing.
+async fn paper_copy(
+    from: PathBuf,
+    change: impl FnOnce(&mut RgbImage) + Send + 'static,
+) -> Result<PathBuf, String> {
     tokio::task::spawn_blocking(move || {
         let jpeg = std::fs::read(from).map_err(|e| e.to_string())?;
         let mut img = snap_imaging::decode(&jpeg)
             .map_err(|e| e.to_string())?
             .into_rgb8();
-        snap_imaging::light::brighten(&mut img, 2f32.powf(thirds as f32 / 3.0));
+        change(&mut img);
         let jpeg = snap_imaging::encode_jpeg(&image::DynamicImage::ImageRgb8(img), 95)
             .map_err(|e| e.to_string())?;
-        std::fs::write(to, jpeg).map_err(|e| e.to_string())
+        let to = std::env::temp_dir().join(format!(
+            "snapstation-print-{}.jpg",
+            snap_core::ids::new_ulid()
+        ));
+        std::fs::write(&to, jpeg).map_err(|e| e.to_string())?;
+        Ok(to)
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+/// The fields of the proof sheet: brightness and warmth, numbered from 1.
+const PROOF: [snap_imaging::proof::Look; 8] = [
+    (2, 0),
+    (4, 0),
+    (6, 0),
+    (8, 0),
+    (2, 2),
+    (4, 2),
+    (6, 2),
+    (8, 2),
+];
+
+/// What the fields of the proof sheet stand for.
+pub async fn proof_fields(_admin: AdminAuth) -> Json<Value> {
+    Json(json!({ "fields": PROOF.map(|(brightness, warmth)| json!({
+        "brightness": brightness, "warmth": warmth,
+    })) }))
+}
+
+/// Print the event's latest photo with different brightness on one sheet.
+/// Counts towards no limit, it is the operator's print.
+pub async fn proof(_admin: AdminAuth, State(st): State<AppState>) -> Result<Json<Value>, ApiError> {
+    let event = crate::events::active(&st).await?;
+    let photos = Photo::list_event(&st.db, event.id, 1, 0).await?;
+    let Some(photo) = photos.first() else {
+        return Err(ApiError::bad_request(
+            "In diesem Event gibt es noch kein Foto. Erst eins aufnehmen, dann den Probeabzug drucken.",
+        ));
+    };
+    let settings = load_settings(&st).await?;
+    let target = target(&st, &settings).await?;
+    let sheet = paper_copy(st.config.photos_dir.join(&photo.original_path), |img| {
+        *img = snap_imaging::proof::sheet(img, &PROOF);
+    })
+    .await
+    .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let opts = PrintOptions {
+        copies: 1,
+        media: (!settings.media.is_empty()).then(|| settings.media.clone()),
+        fit: true,
+    };
+    let submitted = st.printer.submit(&target, &sheet, &opts).await;
+    let _ = tokio::fs::remove_file(sheet).await;
+    submitted.map_err(print_err)?;
+    Ok(Json(json!({ "ok": true, "printer": target })))
 }
 
 /// Print automatically after capture when enabled (best-effort).

@@ -161,8 +161,40 @@ fn linear(v: u8) -> f32 {
 /// Let more light into a finished photo (or less, below 1). Dark areas change by
 /// `gain`, bright ones less and less: white stays white, nothing burns out.
 pub fn brighten(img: &mut RgbImage, gain: f32) {
+    apply(img, [gain; 3]);
+}
+
+/// Prepare a photo for a photo printer: `thirds` of a stop more light, and
+/// `warmth` steps against the blue tint of the paper. White stays white.
+///
+/// The printers put the picture on paper as dark as their dyes make it, nobody
+/// in between corrects that. Measured on a SELPHY CP1300 (print next to the
+/// screen): about four thirds are missing from shadows to highlights, and blue
+/// comes out about a sixth stronger than red and green.
+pub fn for_paper(img: &mut RgbImage, thirds: i64, warmth: i64) {
+    let gain = 2f32.powf(thirds as f32 / 3.0);
+    let warm = warmth as f32;
+    apply(
+        img,
+        [gain * 1.025f32.powf(warm), gain, gain * 0.91f32.powf(warm)],
+    );
+}
+
+fn apply(img: &mut RgbImage, gains: [f32; 3]) {
     use rayon::prelude::*;
-    let table: Vec<u8> = (0..=255u8)
+    let tables = gains.map(table);
+    let raw: &mut [u8] = img;
+    raw.par_chunks_mut(3 * 16 * 1024).for_each(|part| {
+        for px in part.chunks_exact_mut(3) {
+            for (v, table) in px.iter_mut().zip(&tables) {
+                *v = table[usize::from(*v)];
+            }
+        }
+    });
+}
+
+fn table(gain: f32) -> Vec<u8> {
+    (0..=255u8)
         .map(|v| {
             let y = linear(v);
             let y = gain * y / (1.0 + (gain - 1.0) * y);
@@ -173,16 +205,26 @@ pub fn brighten(img: &mut RgbImage, gain: f32) {
             };
             (v * 255.0).round().clamp(0.0, 255.0) as u8
         })
-        .collect();
-    let raw: &mut [u8] = img;
-    raw.par_chunks_mut(64 * 1024)
-        .for_each(|part| part.iter_mut().for_each(|v| *v = table[usize::from(*v)]));
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use image::Rgb;
+
+    #[test]
+    fn paper_gets_more_light_and_less_blue() {
+        let mut img = RgbImage::from_fn(2, 1, |x, _| Rgb([if x == 0 { 128 } else { 255 }; 3]));
+        for_paper(&mut img, 4, 2);
+        let grey = img.get_pixel(0, 0).0;
+        assert!(grey[1] > 170 && grey[0] > grey[1] && grey[1] > grey[2] + 4);
+        assert_eq!(img.get_pixel(1, 0).0, [255; 3]);
+
+        let mut same = RgbImage::from_pixel(1, 1, Rgb([90, 120, 30]));
+        for_paper(&mut same, 0, 0);
+        assert_eq!(same.get_pixel(0, 0).0, [90, 120, 30]);
+    }
 
     /// A guest in front of a wall, both plain areas.
     fn booth(wall: u8, face: u8) -> (RgbImage, Vec<Area>) {

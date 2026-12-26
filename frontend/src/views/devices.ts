@@ -1,4 +1,4 @@
-import { api, type CameraInfo, type PrinterInfo, type PrinterList } from '../api';
+import { api, type CameraInfo, type PrinterInfo, type PrinterList, type ProofField } from '../api';
 import { field, optStepper, section } from '../form';
 import { every } from '../lifecycle';
 import { options, saveOptions } from '../options';
@@ -214,6 +214,7 @@ async function watchPrinters(box: HTMLElement): Promise<void> {
     });
   };
 
+  proofFields = await api.proofFields().then((r) => r.fields, () => []);
   await ask(api.printers);
   let asking = false;
   every(3_000, () => {
@@ -286,15 +287,80 @@ function drawPrinters(box: HTMLElement, data: PrinterList | null, failed: string
       ),
       problem,
       field('Diesen Drucker benutzen', sel),
-      optStepper(
-        'print_brightness',
-        'Helligkeit der Abzüge',
-        'Papier leuchtet nicht wie ein Bildschirm: Dasselbe Foto wirkt gedruckt dunkler. Ändert nur den Druck.',
-        [-3, -2, -1, 0, 1, 2, 3, 4, 5, 6],
-        (n) => (n === 0 ? 'wie das Foto' : n > 0 ? `+${n}` : `−${-n}`),
-      ),
+      paperLook(),
       field('Papierformat', media, 'Leer lassen: Fotodrucker werden passend zum Papier und randlos eingerichtet.'),
       again,
     ),
   );
+}
+
+let proofFields: ProofField[] = [];
+
+/** How prints come out, with a proof sheet to find the right values in one go. */
+function paperLook(): HTMLElement {
+  const box = h('div', { class: 'space-y-4' });
+  const draw = () => {
+    const o = options();
+    const pick = async (f: ProofField) => {
+      if (await saveOptions({ print_brightness: f.brightness, print_warmth: f.warmth })) draw();
+    };
+    const proof = h('button', { type: 'button', class: cls.ghost }, ...label('Probeabzug drucken', 'printer')) as HTMLButtonElement;
+    proof.addEventListener('click', () =>
+      void busy(proof, async () => {
+        try {
+          await api.printProof();
+          toast('Probeabzug wird gedruckt');
+        } catch (e) {
+          toast(e instanceof Error ? e.message : String(e), 'error');
+        }
+      }),
+    );
+    box.replaceChildren(
+      optStepper(
+        'print_brightness',
+        'Helligkeit der Abzüge',
+        'Fotodrucker drucken dunkler, als das Foto am Bildschirm aussieht. Ändert nur den Druck.',
+        [-3, -2, -1, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9],
+        (n) => (n === 0 ? 'wie das Foto' : n > 0 ? `+${n}` : `−${-n}`),
+      ),
+      optStepper(
+        'print_warmth',
+        'Wärme der Abzüge',
+        'Gegen den Blaustich des Fotodruckers.',
+        [0, 1, 2, 3, 4],
+        (n) => (n === 0 ? 'wie das Foto' : `+${n}`),
+      ),
+      h(
+        'div',
+        { class: 'space-y-3' },
+        h('p', { id: 'proof-title', class: 'font-medium' }, 'Passende Werte finden'),
+        h(
+          'p',
+          { class: cls.muted + ' text-pretty' },
+          'Druckt das letzte Foto des Events auf ein Blatt, in acht nummerierten Varianten. Danach hier die Nummer der schönsten antippen.',
+        ),
+        proof,
+        h(
+          'div',
+          { class: 'grid grid-cols-4 gap-2 max-w-md', role: 'group', 'aria-labelledby': 'proof-title' },
+          ...proofFields.map((f, i) => {
+            const on = o?.print_brightness === f.brightness && o?.print_warmth === f.warmth;
+            return h(
+              'button',
+              {
+                type: 'button',
+                'aria-pressed': String(on),
+                'aria-label': `Feld ${i + 1}: Helligkeit +${f.brightness}, Wärme ${f.warmth ? '+' + f.warmth : 'wie das Foto'}`,
+                class: cls.ghost + ' min-h-12 px-0! aria-pressed:bg-brand! aria-pressed:text-on-brand!',
+                onclick: () => void pick(f),
+              },
+              ...(on ? label(String(i + 1), 'check') : [String(i + 1)]),
+            );
+          }),
+        ),
+      ),
+    );
+  };
+  draw();
+  return box;
 }

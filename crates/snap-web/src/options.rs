@@ -81,7 +81,8 @@ const OPTIONS: &[(&str, Kind)] = &[
     (keys::PRINTER, Text(200)),
     (keys::PRINT_MEDIA, Text(100)),
     // Paper does not glow: the same picture looks darker than on a screen.
-    (keys::PRINT_BRIGHTNESS, Int(2, -3, 6)),
+    (keys::PRINT_BRIGHTNESS, Int(4, -3, 9)),
+    (keys::PRINT_WARMTH, Int(2, 0, 4)),
     (
         keys::CAMERA_LIGHT,
         Choice(&["auto", "camera", "quiet", "motion"]),

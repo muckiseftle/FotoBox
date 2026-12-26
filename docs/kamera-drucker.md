@@ -53,7 +53,11 @@ hellt das Foto passend auf und gibt der Kamera für das nächste die fehlende He
 ISO-Automatik zu früh, belichtet sie länger und sagt, wo man die Grenze an der Kamera erhöht. Mit ausgetauschtem
 Hintergrund (Greenscreen) lernt nur die Kamera, das Foto selbst bleibt unverändert.
 
-**Helligkeit der Abzüge** (bei den Druckern) hellt nur den Druck auf, Standard +2 Drittelstufen: Papier leuchtet nicht.
+**Abzüge:** Der Treiber reicht die Farben unverändert an den Drucker weiter, und der bringt sie dunkler und bläulicher aufs
+Papier. Gemessen an einem CP1300 (Abzug neben dem Bildschirm) fehlen von dunkel bis hell rund vier Drittelstufen. Die Box
+gleicht das nur für den Druck aus: **Helligkeit der Abzüge** (Standard +4) und **Wärme der Abzüge** (Standard +2).
+**Probeabzug drucken** bringt das letzte Foto in acht nummerierten Varianten auf ein Blatt; ein Tipp auf die Nummer übernimmt sie.
+
 Nach jedem Foto vergleicht die Box die Werte in der Datei mit den gewünschten und meldet, was die Kamera nicht
 übernimmt. **Probefoto machen** zeigt ein Bild und einen Ausschnitt in voller Größe, ohne es zu speichern.
 

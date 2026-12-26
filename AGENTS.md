@@ -49,6 +49,8 @@ Das Frontend wird nach `crates/snap-web/assets` gebaut und per `rust-embed` eing
 - Drucker: Root-Helfer `/usr/lib/snapstation-os/printer-setup` (im `.deb`; udev, Start, Pfad-Unit über
   `SNAP_PRINTER_REQUEST`) richtet USB- und WLAN-Fotodrucker in CUPS ein, Ergebnis in `printer-setup.json`. Ausgaben von
   Systemprogrammen immer mit `LC_ALL=C` lesen: Die Box läuft auf Deutsch, und `lpstat` übersetzt.
+  Der Treiber korrigiert keine Farben: `light::for_paper()` gleicht Helligkeit und Blaustich für den Druck aus, `proof.rs`
+  baut den Probeabzug (`/api/print/proof`).
 - Netzwerk-Seite: `wifi.rs` (nmcli). Rechte für den Dienstbenutzer kommen aus
   `packaging/deb/root/usr/share/polkit-1/rules.d/50-snapstation.rules`.
 - Läuft der Server mit `SNAP_UPDATE_REQUEST`, installiert nicht die App sich selbst, sondern das
