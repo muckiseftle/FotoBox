@@ -1,7 +1,7 @@
 // How the photos of a camera on USB turn out: what the last one was taken
 // with, why it is noisy, and how the booth should set the camera.
 
-import { api, type CameraInfo, type Exposure, type LightMode, type TestPhoto } from '../api';
+import { api, type CameraInfo, type Exposure, type LightMode, type Options, type TestPhoto } from '../api';
 import { choice, optStepper, optToggle, rows, section } from '../form';
 import { options, saveOptions } from '../options';
 import { h, cls, busy, label, statusLine } from '../ui';
@@ -51,6 +51,7 @@ export function photoQuality(): { el: HTMLElement; update: (cam: CameraInfo) => 
   const hint = statusLine('p');
   const pictures = h('div', { class: 'grid gap-3 sm:grid-cols-2 empty:hidden' });
   let brightness: HTMLElement | null = null;
+  let aperture: HTMLElement | null = null;
   let shot: Exposure | null = null;
 
   const mode = () => options()?.camera_light ?? 'auto';
@@ -61,7 +62,21 @@ export function photoQuality(): { el: HTMLElement; update: (cam: CameraInfo) => 
   };
   const paintBrightness = () => {
     brightness?.remove();
+    aperture?.remove();
     if (mode() === 'camera') return;
+    aperture = choice<Options['camera_aperture']>(
+      'Blende',
+      'Je weiter offen, desto mehr Licht, aber desto schmaler der Bereich, der scharf ist.',
+      options()?.camera_aperture ?? '28',
+      [
+        { value: 'open', label: 'Ganz offen', hint: 'Am wenigsten Rauschen. Für einzelne Gäste, die stillhalten.' },
+        { value: '28', label: 'Blende 2,8', hint: 'Empfohlen. Scharf auch, wenn Gäste vor und zurück schwanken.' },
+        { value: '40', label: 'Blende 4', hint: 'Für Gruppen in zwei Reihen. Braucht mehr Licht.' },
+      ],
+      (v) => saveOptions({ camera_aperture: v }),
+      'sm:grid-cols-3',
+    );
+    settings.append(aperture);
     brightness = optStepper(
       'camera_brightness',
       'Helligkeit',
@@ -94,7 +109,7 @@ export function photoQuality(): { el: HTMLElement; update: (cam: CameraInfo) => 
 
   const modes = choice<LightMode>(
     'Belichtung',
-    'Blende ganz offen, feste Zeit, die ISO passt sich an. Am besten steht das Moduswahlrad der Kamera auf M.',
+    'Zeit und Blende stehen fest, nur die ISO passt sich an. Am besten steht das Moduswahlrad der Kamera auf M.',
     mode(),
     [
       { value: 'auto', label: 'Automatisch', hint: 'Empfohlen. 1/200 s, solange das Licht reicht: scharf, auch wenn Gäste sich bewegen.' },

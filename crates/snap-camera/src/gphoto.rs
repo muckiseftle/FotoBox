@@ -337,8 +337,9 @@ impl GPhotoCamera {
         // With S and P the camera opens the aperture itself, before it touches
         // the ISO value.
         if matches!(self.dial, Dial::Aperture | Dial::Manual) {
+            let least = f64::from(self.light.aperture) / 10.0;
             for key in ["f-number", "aperture"] {
-                let set = self.choose(key, |_, all| best_aperture(all).map(String::from));
+                let set = self.choose(key, |_, all| best_aperture(all, least).map(String::from));
                 if set != Setting::Missing {
                     break;
                 }

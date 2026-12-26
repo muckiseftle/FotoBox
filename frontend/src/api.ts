@@ -125,6 +125,7 @@ export interface Options {
   camera_light: LightMode;
   /** Thirds of a stop. */
   camera_brightness: number;
+  camera_aperture: '28' | 'open' | '40';
   /** Brighten photos with dark faces. */
   bright_faces: boolean;
   countdown_seconds: number;

@@ -40,6 +40,11 @@ pub async fn light(db: &Db) -> LightSettings {
             .ok()
             .and_then(|b| b.parse().ok())
             .unwrap_or(0),
+        aperture: match get(keys::CAMERA_APERTURE).await.as_deref() {
+            Ok("open") => 0,
+            Ok("40") => 40,
+            _ => 28,
+        },
     }
 }
 

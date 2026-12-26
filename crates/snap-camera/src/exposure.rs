@@ -3,8 +3,8 @@
 //!
 //! Noise comes from a high ISO value, and the camera only needs one because
 //! the shutter is open for a short time or the aperture is small. So the booth
-//! sets a calm shutter speed, opens the aperture all the way and leaves only the
-//! ISO value to the camera: nothing else changes from photo to photo.
+//! sets a calm shutter speed and an open aperture and leaves only the ISO value
+//! to the camera: nothing else changes from photo to photo.
 
 use serde::Serialize;
 use std::io::Cursor;
@@ -50,6 +50,9 @@ pub struct LightSettings {
     pub light: Light,
     /// Brighter or darker than the camera thinks, in thirds of a stop.
     pub brightness: i32,
+    /// Do not open the aperture further than this f-number, in tenths. 0: open it
+    /// all the way. A fast lens then has only a hand's breadth in focus.
+    pub aperture: u32,
 }
 
 /// How long the shutter may stay open.
@@ -187,13 +190,18 @@ pub(crate) fn nearest_time(choices: &[String], wanted: f64) -> Option<(&str, f64
         .min_by(|a, b| off(a.1).total_cmp(&off(b.1)))
 }
 
-/// The widest offered aperture: more light, less noise.
-pub(crate) fn best_aperture(choices: &[String]) -> Option<&str> {
+/// The widest offered aperture that is not wider than `least` (an f-number).
+pub(crate) fn best_aperture(choices: &[String], least: f64) -> Option<&str> {
     let value = |c: &str| c.trim_start_matches("f/").parse::<f64>().ok();
-    choices
-        .iter()
-        .filter_map(|c| Some((c.as_str(), value(c).filter(|n| *n > 0.0)?)))
+    let all = || {
+        choices
+            .iter()
+            .filter_map(|c| Some((c.as_str(), value(c).filter(|n| *n > 0.0)?)))
+    };
+    all()
+        .filter(|(_, n)| *n >= least - 0.05)
         .min_by(|a, b| a.1.total_cmp(&b.1))
+        .or_else(|| all().max_by(|a, b| a.1.total_cmp(&b.1)))
         .map(|(c, _)| c)
 }
 
@@ -275,14 +283,16 @@ mod tests {
     }
 
     #[test]
-    fn aperture_is_wide_open() {
+    fn aperture_is_open_but_not_too_open() {
         let fast = list(&["f/1.8", "f/2.8", "f/4", "f/5.6", "f/8"]);
-        assert_eq!(best_aperture(&fast), Some("f/1.8"));
+        assert_eq!(best_aperture(&fast, 0.0), Some("f/1.8"));
+        assert_eq!(best_aperture(&fast, 2.8), Some("f/2.8"));
+        assert_eq!(best_aperture(&fast, 4.0), Some("f/4"));
         let zoomed_in = list(&["f/5.6", "f/6.3", "f/8"]);
-        assert_eq!(best_aperture(&zoomed_in), Some("f/5.6"));
-        assert_eq!(best_aperture(&list(&["2.8", "1.4"])), Some("1.4"));
+        assert_eq!(best_aperture(&zoomed_in, 2.8), Some("f/5.6"));
+        assert_eq!(best_aperture(&list(&["2.0", "1.4"]), 2.8), Some("2.0"));
         // No electronic contact to the lens.
-        assert_eq!(best_aperture(&list(&["f/0"])), None);
+        assert_eq!(best_aperture(&list(&["f/0"]), 2.8), None);
     }
 
     #[test]

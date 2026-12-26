@@ -13,8 +13,7 @@ Dort steht auch, warum ein angeschlossenes Gerät nicht benutzt wird.
 An der Kamera:
 
 1. Datenkabel verwenden, reine Ladekabel gehen nicht.
-2. Moduswahlrad auf **M**. Dann öffnet die Fotobox die Blende ganz, setzt eine feste Zeit und lässt nur die ISO der
-   Kamera. Bei S wandert die Blende von Foto zu Foto; Automatik, Effekte und Video gehen nicht.
+2. Moduswahlrad auf **M**. Dann setzt die Fotobox Blende und Zeit fest und lässt nur die ISO der Kamera. Bei S wandert die Blende von Foto zu Foto; Automatik, Effekte und Video gehen nicht.
 3. WLAN und Bluetooth (SnapBridge) aus.
 4. Voller Akku oder Netzteil: Bei leerem Akku startet das Livebild nicht.
 
@@ -36,9 +35,17 @@ Unter **Kamera & Drucker → Bildqualität** stehen die Werte des letzten Fotos 
 | Wie an der Kamera | unverändert | Blitzanlagen |
 
 Die Fotobox setzt außerdem die ISO-Automatik, die Belichtungskorrektur (**Helligkeit**) und die Rauschunterdrückung,
-bei A und M auch die Blende (ganz offen). Steht das Moduswahlrad auf P, A oder Automatik, stellt die Box per USB auf M
+bei A und M auch die **Blende** (Standard 2,8). Steht das Moduswahlrad auf P, A oder Automatik, stellt die Box per USB auf M
 um, wenn die Kamera das erlaubt (D7500: ja, solange der Computer die Kontrolle hat). Sonst sagt die Seite, was zu tun
 ist. Blitzanlagen brauchen „Wie an der Kamera“, denn sonst schaltet die Box die ISO-Automatik ein.
+
+**Blende und Abstand:** Mit dem Nikkor DX 35 mm f/1,8 ist rechnerisch so viel in der Tiefe scharf (Bildbreite in Klammern):
+
+| Abstand | Ganz offen (1,8) | Blende 2,8 | Blende 4 |
+|---|---|---|---|
+| 2 m (1,3 m) | 24 cm | 37 cm | 53 cm |
+| 2,5 m (1,7 m) | 37 cm | 58 cm | 84 cm |
+| 3 m (2 m) | 53 cm | 84 cm | 1,2 m |
 
 **Dunkle Gesichter aufhellen:** Eine Kamera misst die ganze Szene. Vor einem hellen Hintergrund macht sie die Gäste
 deshalb zu dunkel. Die Box sucht im fertigen Foto die Gesichter (ohne Internet, es wird nichts über sie gespeichert),
