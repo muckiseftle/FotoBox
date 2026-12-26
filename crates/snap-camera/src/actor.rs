@@ -14,9 +14,10 @@
 use crate::finder::{Finder, NoCamera};
 use crate::{
     caution, exposure, CameraBackend, CameraError, CameraInfo, CameraState, CaptureResult,
-    Exposure, Light, LightSettings, Preference, PreviewFrame,
+    Exposure, Light, LightSettings, Preference, PreviewFrame, Silence,
 };
-use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, oneshot, watch};
 
@@ -30,6 +31,17 @@ const CHECK_INTERVAL: Duration = Duration::from_secs(2);
 /// So long a lost camera may take to come back (battery, loose cable) before
 /// the booth goes on with another one.
 const REPLUG_GRACE: Duration = Duration::from_secs(8);
+/// How often to read the battery and the switches of the camera, while somebody
+/// watches the live view and while nobody does.
+const LOOK_AROUND: Duration = Duration::from_secs(60);
+const LOOK_AROUND_IDLE: Duration = Duration::from_secs(10);
+/// So long a guest waits for a photo. The driver would wait up to 1000 seconds.
+const PATIENCE: Duration = Duration::from_secs(30);
+/// … and so long everybody waits for the driver. It cannot be interrupted: past
+/// this only a new start of the program helps.
+const STUCK: Duration = Duration::from_secs(120);
+/// Silences in a row until the settings are blamed after all.
+const MAX_SILENCES: u32 = 3;
 /// Failed frames or shots in a row until the camera is opened afresh …
 const MAX_FAILURES: u32 = 10;
 /// … at most this often.
@@ -47,8 +59,8 @@ enum Command {
     Light(LightSettings, oneshot::Sender<()>),
     /// Time to look after the camera.
     Check,
-    AddViewer,
-    RemoveViewer,
+    /// Somebody wants to see the live view: no need to wait for the next check.
+    Wake,
     Shutdown,
 }
 
@@ -60,6 +72,7 @@ pub struct CameraHandle {
     state_rx: watch::Receiver<CameraState>,
     info_rx: watch::Receiver<CameraInfo>,
     exposure_rx: watch::Receiver<Option<Exposure>>,
+    viewers: Arc<AtomicUsize>,
 }
 
 impl CameraHandle {
@@ -92,7 +105,10 @@ impl CameraHandle {
             .send(Command::Capture(tx))
             .await
             .map_err(|_| CameraError::ActorGone)?;
-        rx.await.map_err(|_| CameraError::ActorGone)?
+        tokio::time::timeout(PATIENCE, rx)
+            .await
+            .map_err(|_| CameraError::TooSlow)?
+            .map_err(|_| CameraError::ActorGone)?
     }
 
     /// Search again from scratch and return what is used now.
@@ -128,10 +144,12 @@ impl CameraHandle {
     /// Register as a live-view viewer; preview grabbing runs while ≥1 guard is
     /// alive. Dropping the guard releases the viewer (best-effort).
     pub async fn preview_guard(&self) -> PreviewGuard {
-        let _ = self.cmd_tx.send(Command::AddViewer).await;
-        PreviewGuard {
-            cmd_tx: self.cmd_tx.clone(),
-        }
+        self.viewers.fetch_add(1, Ordering::Relaxed);
+        let guard = PreviewGuard {
+            viewers: self.viewers.clone(),
+        };
+        let _ = self.cmd_tx.try_send(Command::Wake);
+        guard
     }
 
     /// Let go of the camera and end the actor. Returns once that is done.
@@ -144,14 +162,15 @@ impl CameraHandle {
 }
 
 /// RAII viewer registration. While held, the actor produces preview frames;
-/// on drop it decrements the viewer count (best-effort, non-blocking).
+/// on drop it decrements the viewer count. A counter and not a message: one that
+/// gets lost would keep the live view of the camera running for good.
 pub struct PreviewGuard {
-    cmd_tx: mpsc::Sender<Command>,
+    viewers: Arc<AtomicUsize>,
 }
 
 impl Drop for PreviewGuard {
     fn drop(&mut self) {
-        let _ = self.cmd_tx.try_send(Command::RemoveViewer);
+        self.viewers.fetch_sub(1, Ordering::Relaxed);
     }
 }
 
@@ -172,10 +191,15 @@ pub(crate) fn spawn(
         backend: "none",
         problem: None,
         hint: None,
+        battery: None,
+        manual_focus: false,
     });
 
     let (exposure_tx, exposure_rx) = watch::channel(None);
+    let viewers = Arc::new(AtomicUsize::new(0));
+    let busy_since = Arc::new(Mutex::new(None));
 
+    let (watching, working) = (viewers.clone(), busy_since.clone());
     std::thread::Builder::new()
         .name("camera-actor".to_string())
         .spawn(move || {
@@ -186,7 +210,10 @@ pub(crate) fn spawn(
                 backend,
                 light,
                 hands_off: caution::went_wrong(),
-                viewers: 0,
+                silences: 0,
+                viewers: watching,
+                busy_since: working,
+                looked_around: None,
                 failures: 0,
                 lost_at: None,
                 reopened: Instant::now(),
@@ -196,7 +223,7 @@ pub(crate) fn spawn(
                 exposure_tx,
             };
             actor.publish();
-            actor.apply_light();
+            actor.working(|a| a.apply_light());
             actor.publish();
             actor.run(cmd_rx);
         })
@@ -208,6 +235,7 @@ pub(crate) fn spawn(
         .name("camera-check".to_string())
         .spawn(move || loop {
             std::thread::sleep(CHECK_INTERVAL);
+            start_over_if_stuck(&busy_since);
             let Some(tx) = clock.upgrade() else { return };
             if let Err(mpsc::error::TrySendError::Closed(_)) = tx.try_send(Command::Check) {
                 return;
@@ -221,6 +249,17 @@ pub(crate) fn spawn(
         state_rx,
         info_rx,
         exposure_rx,
+        viewers,
+    }
+}
+
+/// Only where systemd starts the program again. A note in [`caution`] tells the
+/// next run if it was a setting that got stuck.
+fn start_over_if_stuck(busy_since: &Mutex<Option<Instant>>) {
+    let since = busy_since.lock().ok().and_then(|b| *b);
+    if since.is_some_and(|t| t.elapsed() > STUCK) && std::env::var_os("INVOCATION_ID").is_some() {
+        tracing::error!("camera: the driver is stuck, starting the program again");
+        std::process::abort();
     }
 }
 
@@ -232,7 +271,12 @@ struct Actor {
     /// Changing settings upset the camera: leave them alone until the operator
     /// asks for another attempt.
     hands_off: bool,
-    viewers: usize,
+    /// How often the camera stopped answering since the last photo.
+    silences: u32,
+    viewers: Arc<AtomicUsize>,
+    /// Since when the driver has been at work, for [`start_over_if_stuck`].
+    busy_since: Arc<Mutex<Option<Instant>>>,
+    looked_around: Option<Instant>,
     /// Failed frames or shots in a row.
     failures: u32,
     /// Since when the camera in use is gone.
@@ -245,13 +289,30 @@ struct Actor {
 }
 
 impl Actor {
+    fn watched(&self) -> bool {
+        self.viewers.load(Ordering::Relaxed) > 0
+    }
+
+    fn working<T>(&mut self, work: impl FnOnce(&mut Self) -> T) -> T {
+        let busy = self.busy_since.clone();
+        let set = |t| {
+            if let Ok(mut b) = busy.lock() {
+                *b = t;
+            }
+        };
+        set(Some(Instant::now()));
+        let done = work(self);
+        set(None);
+        done
+    }
+
     fn run(&mut self, mut cmd_rx: mpsc::Receiver<Command>) {
         loop {
-            if self.viewers == 0 {
+            if !self.watched() {
                 self.rest();
                 match cmd_rx.blocking_recv() {
                     Some(cmd) => {
-                        if self.process(cmd) {
+                        if self.working(|a| a.process(cmd)) {
                             return;
                         }
                     }
@@ -263,7 +324,7 @@ impl Actor {
             loop {
                 match cmd_rx.try_recv() {
                     Ok(cmd) => {
-                        if self.process(cmd) {
+                        if self.working(|a| a.process(cmd)) {
                             return;
                         }
                     }
@@ -271,7 +332,7 @@ impl Actor {
                     Err(mpsc::error::TryRecvError::Disconnected) => return,
                 }
             }
-            if self.viewers > 0 {
+            if self.watched() {
                 self.preview();
             }
         }
@@ -280,7 +341,7 @@ impl Actor {
     /// Grab and publish one live-view frame.
     fn preview(&mut self) {
         let started = Instant::now();
-        let pause = match self.backend.preview_frame() {
+        let pause = match self.working(|a| a.backend.preview_frame()) {
             Ok(jpeg) => {
                 self.failures = 0;
                 self.set_state(CameraState::Previewing);
@@ -310,12 +371,15 @@ impl Actor {
                 self.reopen();
                 let _ = resp.send(Ok(self.info_tx.borrow().clone()));
             }
+            // The guest has given up by now: no photo of an empty booth.
+            Command::Capture(resp) if resp.is_closed() => {}
             Command::Capture(resp) => {
                 self.set_state(CameraState::Capturing);
                 let result = self.backend.capture();
                 match &result {
                     Ok(shot) => {
                         self.failures = 0;
+                        self.silences = 0;
                         let values = exposure::read(&shot.jpeg);
                         if let Some(v) = &values {
                             tracing::info!("camera: photo with {v:?}");
@@ -354,8 +418,7 @@ impl Actor {
                 let _ = resp.send(());
             }
             Command::Check => self.look_after(),
-            Command::AddViewer => self.viewers += 1,
-            Command::RemoveViewer => self.viewers = self.viewers.saturating_sub(1),
+            Command::Wake => {}
             Command::Shutdown => return true,
         }
         false
@@ -374,8 +437,19 @@ impl Actor {
             || (self.failures >= MAX_FAILURES && self.reopened.elapsed() >= REOPEN_INTERVAL)
         {
             self.reopen();
-        } else if self.viewers == 0 && info.hint.is_some() {
-            self.backend.recheck();
+        } else {
+            let every = if self.watched() {
+                LOOK_AROUND
+            } else {
+                LOOK_AROUND_IDLE
+            };
+            if self.looked_around.map_or(true, |t| t.elapsed() >= every) {
+                self.looked_around = Some(Instant::now());
+                self.backend.look_around();
+            }
+            if !self.watched() && info.hint.is_some() {
+                self.backend.recheck();
+            }
             self.calm_down();
         }
         self.publish();
@@ -392,18 +466,36 @@ impl Actor {
         self.calm_down();
     }
 
-    /// If the camera fell silent over its settings: open it again, and this
-    /// time only take photos.
+    /// If the camera fell silent, open it again. If that was because of its
+    /// settings, this time only take photos.
     fn calm_down(&mut self) {
-        if self.hands_off || !self.backend.lost_contact() {
+        let Some(when) = self.backend.lost_contact().filter(|_| !self.hands_off) else {
             return;
+        };
+        self.silences += 1;
+        self.hands_off = when == Silence::Changing || self.silences >= MAX_SILENCES;
+        tracing::warn!(
+            "camera: no answer ({when:?}), settings {}",
+            if self.hands_off {
+                "stay alone from now on"
+            } else {
+                "come next"
+            }
+        );
+        self.backend = Box::new(NoCamera);
+        let found = self.finder.open();
+        if found.info().backend == "gphoto2" {
+            self.replace(found);
+        } else {
+            // It was only switched off. Wait for it instead of taking a webcam.
+            self.hands_off = false;
+            self.lost_at = Some(Instant::now());
+            self.replace(Box::new(NoCamera));
         }
-        tracing::warn!("camera: no answer while changing settings, leaving them alone from now on");
-        self.hands_off = true;
-        self.reopen();
     }
 
     fn try_settings_again(&mut self) {
+        self.silences = 0;
         self.hands_off = false;
         caution::clear();
     }
@@ -420,6 +512,7 @@ impl Actor {
         self.backend = backend;
         let _ = self.exposure_tx.send(None);
         self.failures = 0;
+        self.looked_around = None;
         self.reopened = Instant::now();
         let info = self.backend.info();
         if info.backend != "none" {

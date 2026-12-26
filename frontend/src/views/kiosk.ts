@@ -28,6 +28,9 @@ const FALLBACK: Partial<Options> = { countdown_seconds: 3, preview_mode: 'live',
  *  guest (timer, look, language). */
 const GUEST_GONE = 60;
 
+/** Percent. A Nikon refuses the live view at about 1. */
+const LOW_BATTERY = 20;
+
 /** Fullscreen guest screen: live view, countdown, photo, result. */
 export function renderKiosk(app: HTMLElement): void {
   leave();
@@ -235,9 +238,13 @@ export function renderKiosk(app: HTMLElement): void {
     getLang() === 'de' ? 'EN' : 'DE',
   );
   const gear = h('a', { href: '#/admin', class: cls.glass + ' px-3!', 'aria-label': 'Admin' }, icon('settings', 22));
+  // For the host: the camera switches itself off without further notice.
+  const battery = h('p', { class: cls.glass + ' gap-2 px-3! tabular-nums', role: 'status' });
+  battery.hidden = true;
   const corner = h(
     'div',
     { class: 'absolute top-[max(0.75rem,env(safe-area-inset-top))] right-[max(0.75rem,env(safe-area-inset-right))] flex gap-2' },
+    battery,
     langBtn,
     gear,
   );
@@ -279,6 +286,9 @@ export function renderKiosk(app: HTMLElement): void {
     airdrop = ad;
     if (st) {
       printers = st.printer_count;
+      const level = st.camera.info.battery;
+      battery.hidden = level === null || level > LOW_BATTERY;
+      if (!battery.hidden) battery.replaceChildren(...label(`${t('cameraBattery')} ${level} %`, 'alert'));
       // The stream just stands still when the camera is unplugged.
       const lost = live && !busy && ['error', 'disconnected'].includes(st.camera.state.state);
       if (lost !== !missing.hidden) {
@@ -687,11 +697,14 @@ export function renderKiosk(app: HTMLElement): void {
       [front, back] = [back, front];
     };
     void next();
+    // Nobody sees the live view now: the camera cools down, its battery lasts.
+    if (o.preview_mode === 'live') setLive(false);
     const id = window.setInterval(() => void next(), Math.max(2, o.slideshow_interval) * 1000);
     const stop = () => {
       clearInterval(id);
       el.remove();
       show = null;
+      if (!gone) setLive(o.preview_mode === 'live');
     };
     show = { stop };
     onLeave(stop);

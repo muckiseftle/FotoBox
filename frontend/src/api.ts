@@ -14,6 +14,10 @@ export interface CameraModel {
   problem: string | null;
   /** What to change on the camera for better pictures. */
   hint: string | null;
+  /** Charge of the camera's battery in percent, if it tells. */
+  battery: number | null;
+  /** The autofocus is switched off, on the body or the lens. */
+  manual_focus: boolean;
 }
 
 export interface Status {

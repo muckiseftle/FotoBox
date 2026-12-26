@@ -43,7 +43,9 @@ impl From<snap_core::Error> for ApiError {
 impl From<snap_camera::CameraError> for ApiError {
     fn from(e: snap_camera::CameraError) -> Self {
         let status = match e {
-            snap_camera::CameraError::NotConnected => StatusCode::SERVICE_UNAVAILABLE,
+            snap_camera::CameraError::NotConnected | snap_camera::CameraError::TooSlow => {
+                StatusCode::SERVICE_UNAVAILABLE
+            }
             _ => StatusCode::INTERNAL_SERVER_ERROR,
         };
         Self::new(status, e.to_string())

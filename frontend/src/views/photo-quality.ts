@@ -92,7 +92,7 @@ export function photoQuality(): { el: HTMLElement; update: (cam: CameraInfo) => 
 
   const modes = choice<LightMode>(
     'Belichtung',
-    'Die Fotobox stellt Zeit, Blende, ISO, Belichtungskorrektur und Rauschunterdrückung ein. Dafür das Moduswahlrad der Kamera einmal auf S stellen.',
+    'Die Fotobox stellt Zeit, Blende, ISO, Belichtungskorrektur und Rauschunterdrückung ein. Am besten steht das Moduswahlrad der Kamera auf S.',
     mode(),
     [
       { value: 'auto', label: 'Automatisch', hint: 'Empfohlen. 1/200 s, solange das Licht reicht: scharf, auch wenn Gäste sich bewegen.' },

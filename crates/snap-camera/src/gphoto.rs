@@ -11,7 +11,7 @@ use crate::exposure::{
     self, best_aperture, nearest_bias, nearest_time, next_time, same_time, Dial, Exposure, Light,
     LightSettings,
 };
-use crate::{CameraBackend, CameraError, CameraInfo, CaptureResult};
+use crate::{CameraBackend, CameraError, CameraInfo, CaptureResult, Silence};
 use gphoto2::error::ErrorKind;
 use gphoto2::libgphoto2_sys;
 use gphoto2::list::CameraDescriptor;
@@ -21,6 +21,7 @@ use std::ffi::{c_char, c_void, CStr};
 use std::io::Cursor;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
+use std::time::Duration;
 
 pub struct GPhotoCamera {
     context: gphoto2::Context,
@@ -42,8 +43,16 @@ pub struct GPhotoCamera {
     shot_hint: Option<String>,
     /// Photos in a row with another shutter speed than asked for.
     misses: u32,
+    /// The booth chose S itself, whatever the dial says.
+    chose_mode: bool,
+    /// Control over the mode dial was asked for once already.
+    asked_control: bool,
+    battery: Option<u8>,
+    manual_focus: bool,
+    /// The release mode dial stands on something that waits.
+    release_hint: Option<String>,
     /// It stopped answering while settings were read or written.
-    lost: Cell<bool>,
+    lost: Cell<Option<Silence>>,
 }
 
 /// What became of a setting.
@@ -161,7 +170,12 @@ impl GPhotoCamera {
             hint: None,
             shot_hint: None,
             misses: 0,
-            lost: Cell::new(false),
+            chose_mode: false,
+            asked_control: false,
+            battery: None,
+            manual_focus: false,
+            release_hint: None,
+            lost: Cell::new(None),
         };
         cam.prepare();
         Ok(cam)
@@ -208,29 +222,29 @@ impl GPhotoCamera {
     /// A setting with a list of values, and its current one. `None` if the
     /// camera does not have it, or no longer answers.
     fn setting(&self, key: &str) -> Option<(RadioWidget, String)> {
-        if self.lost.get() {
+        if self.lost.get().is_some() {
             return None;
         }
         SILENT.store(false, Ordering::Relaxed);
         // As `Widget`: asking for a `RadioWidget` right away prints the value
-        // when it turns out to be something else, see `current_choice`.
+        // when it turns out to be something else, see `text_of`.
         match self.camera.config_key::<Widget>(key).wait() {
             Ok(Widget::Radio(w)) => {
-                let now = current_choice(&w);
+                let now = unsafe { text_of(&w) };
                 Some((w, now))
             }
             Ok(_) => None,
             Err(e) => {
-                self.note_silence(&e);
+                self.note_silence(&e, Silence::Asking);
                 None
             }
         }
     }
 
     /// Every further question would take its 20 seconds to fail.
-    fn note_silence(&self, e: &gphoto2::Error) {
+    fn note_silence(&self, e: &gphoto2::Error, when: Silence) {
         if is_silence(&e.kind()) || SILENT.load(Ordering::Relaxed) {
-            self.lost.set(true);
+            self.lost.set(Some(when));
         }
     }
 
@@ -247,6 +261,9 @@ impl GPhotoCamera {
         if wanted == current {
             return Setting::Done;
         }
+        if w.readonly() {
+            return Setting::Refused;
+        }
         let set = w
             .set_choice(&wanted)
             .and_then(|()| self.camera.set_config(&w).wait());
@@ -257,7 +274,7 @@ impl GPhotoCamera {
             }
             Err(e) => {
                 tracing::info!("camera: {key} stays at {current}: {e}");
-                self.note_silence(&e);
+                self.note_silence(&e, Silence::Changing);
                 Setting::Refused
             }
         }
@@ -290,6 +307,7 @@ impl GPhotoCamera {
         }
         let seconds = self.seconds;
         self.dial = self.read_dial();
+        self.choose_mode();
         self.hint = dial_hint(self.dial);
         if self.dial == Dial::Automatic {
             return;
@@ -306,10 +324,17 @@ impl GPhotoCamera {
             return;
         }
 
+        self.put_in_order();
+
         if matches!(self.dial, Dial::Shutter | Dial::Manual | Dial::Unknown) {
-            self.choose("shutterspeed", |_, all| {
-                nearest_time(all, seconds).map(|(c, _)| c.to_string())
-            });
+            let time =
+                |_: &str, all: &[String]| nearest_time(all, seconds).map(|(c, _)| c.to_string());
+            self.choose("shutterspeed", time);
+            // Nikons have the shutter speed twice. The second one is only
+            // needed when photos showed that the first is ignored.
+            if self.misses > 0 {
+                self.choose("shutterspeed2", time);
+            }
             // Even if refused: the photo is what counts, and it is checked.
             self.expected = Some(seconds);
         }
@@ -335,7 +360,7 @@ impl GPhotoCamera {
         let automatic = [switch("isoauto"), switch("autoiso")].contains(&Setting::Done)
             || self.choose("iso", |_, all| all.iter().find(|c| *c == "Auto").cloned())
                 == Setting::Done;
-        if !automatic && self.hint.is_none() && !self.lost.get() {
+        if !automatic && self.hint.is_none() && self.lost.get().is_none() {
             self.hint = Some(
                 "Die ISO-Automatik lässt sich nicht per USB einschalten. Bitte im Menü der Kamera einschalten (Nikon: Fotoaufnahme → ISO-Empfindlichkeits-Einst. → ISO-Automatik)."
                     .into(),
@@ -347,6 +372,66 @@ impl GPhotoCamera {
             let wanted = noise_reduction(now, strong);
             all.iter().find(|c| *c == wanted).cloned()
         });
+    }
+
+    /// Take S, wherever the mode dial stands. A Nikon allows that during the
+    /// live view and while the computer has control (measured on a D7500:
+    /// github.com/deniswsrosa/nikon-remote, docs/d7500-ptp-notes.md).
+    fn choose_mode(&mut self) {
+        if !matches!(self.dial, Dial::Program | Dial::Aperture | Dial::Automatic) {
+            return;
+        }
+        let locked = |cam: &Self| {
+            cam.setting("expprogram")
+                .map_or(true, |(w, _)| w.readonly())
+        };
+        if locked(self) {
+            if !self.nikon || self.asked_control || !self.take_control(true) {
+                return;
+            }
+            self.asked_control = true;
+            // The driver remembers for two seconds what may be changed.
+            std::thread::sleep(Duration::from_secs(3));
+        }
+        let s = |_: &str, all: &[String]| all.iter().find(|c| *c == "S").cloned();
+        if self.choose("expprogram", s) == Setting::Done {
+            self.dial = self.read_dial();
+            self.chose_mode = self.dial == Dial::Shutter;
+        }
+    }
+
+    /// Whether the computer decides about the mode, or the dial.
+    fn take_control(&self, on: bool) -> bool {
+        let Ok(Widget::Text(w)) = self.camera.config_key::<Widget>("controlmode").wait() else {
+            return false;
+        };
+        w.set_value(if on { "1" } else { "0" })
+            .and_then(|()| self.camera.set_config(&w).wait())
+            .is_ok()
+    }
+
+    /// Settings left over from other work that spoil photos in a booth.
+    fn put_in_order(&self) {
+        // One photo too dark, one too bright; several blended into one; up to
+        // three seconds between "smile" and the photo.
+        for key in ["bracketing", "hdrmode", "exposuredelaymode"] {
+            self.choose(key, |_, _| Some("Off".into()));
+        }
+        // Everything else takes the colours for sRGB: Adobe RGB looks pale.
+        self.choose("colorspace", |_, _| Some("sRGB".into()));
+        // Measuring a single spot: with luck it is a face, often a white shirt.
+        self.choose("exposuremetermode", |now, all| {
+            let matrix = all.iter().find(|c| *c == "Multi Spot");
+            (now == "Center Spot").then(|| matrix.cloned()).flatten()
+        });
+        // One fixed point in the middle hits the wall between two people. When
+        // the camera chooses, it looks for faces and for what is in front.
+        if self.nikon {
+            self.choose("focusmetermode", |_, all| {
+                let auto = ["Auto-area AF", "Closest Subject"];
+                all.iter().find(|c| auto.contains(&c.as_str())).cloned()
+            });
+        }
     }
 
     /// Compare a finished photo with what was asked for.
@@ -417,7 +502,11 @@ impl CameraBackend for GPhotoCamera {
             port: self.port.clone(),
             backend: "gphoto2",
             problem: None,
-            hint: self.hint.clone().or_else(|| self.shot_hint.clone()),
+            hint: [&self.hint, &self.release_hint, &self.shot_hint]
+                .into_iter()
+                .find_map(Clone::clone),
+            battery: self.battery,
+            manual_focus: self.manual_focus,
         }
     }
 
@@ -431,13 +520,18 @@ impl CameraBackend for GPhotoCamera {
             self.seconds = light.light.seconds().unwrap_or_default();
         }
         self.light = light;
+        if light.light == Light::Camera && self.chose_mode {
+            self.take_control(false);
+            self.chose_mode = false;
+            self.asked_control = false;
+        }
         self.misses = 0;
         self.shot_hint = None;
         self.end_live_view();
         self.tune();
     }
 
-    fn lost_contact(&self) -> bool {
+    fn lost_contact(&self) -> Option<Silence> {
         self.lost.get()
     }
 
@@ -450,6 +544,19 @@ impl CameraBackend for GPhotoCamera {
         }
     }
 
+    fn look_around(&mut self) {
+        if let Ok(Widget::Text(w)) = self.camera.config_key::<Widget>("batterylevel").wait() {
+            let level = unsafe { text_of(&w) };
+            self.battery = level.trim_end_matches('%').parse().ok();
+        }
+        self.manual_focus = self
+            .setting("focusmode")
+            .is_some_and(|(_, now)| now == "Manual");
+        self.release_hint = self
+            .setting("capturemode")
+            .and_then(|(_, now)| release_hint(&now));
+    }
+
     fn capture(&mut self) -> Result<CaptureResult, CameraError> {
         self.end_live_view();
         self.recheck();
@@ -457,6 +564,11 @@ impl CameraBackend for GPhotoCamera {
             Ok(p) => p,
             // Too dark or nothing to focus on: rather a photo with the last
             // focus than none at all.
+            // Still writing the last photo, or on the way out of the live view.
+            Err(CameraError::Busy) => {
+                std::thread::sleep(Duration::from_millis(700));
+                self.release()?
+            }
             Err(CameraError::NoFocus) => {
                 self.autofocus(false);
                 let again = self.release();
@@ -514,14 +626,16 @@ fn is_silence(kind: &ErrorKind) -> bool {
     )
 }
 
-/// `w.choice()`, but empty instead of a crash when the driver has no value: it
-/// leaves the pointer at NULL if the camera reports a value that is missing from
-/// its own list, and the gphoto2 crate reads it unchecked.
-fn current_choice(w: &RadioWidget) -> String {
-    // The crate keeps the pointer private. A `RadioWidget` is nothing but that
-    // pointer; Cargo.toml pins the exact version, and the size is checked here.
-    const _: () =
-        assert!(size_of::<RadioWidget>() == size_of::<*mut libgphoto2_sys::CameraWidget>());
+/// `w.choice()` and `w.value()`, but empty instead of a crash when the driver has
+/// no value: it leaves the pointer at NULL if the camera reports a value that is
+/// missing from its own list, and the gphoto2 crate reads it unchecked.
+///
+/// # Safety
+/// `W` must be a widget with a text value: [`RadioWidget`] or a `TextWidget`.
+unsafe fn text_of<W>(w: &W) -> String {
+    // The crate keeps the pointer private. A widget is nothing but that pointer;
+    // Cargo.toml pins the exact version, and the size is checked here.
+    const { assert!(size_of::<W>() == size_of::<*mut libgphoto2_sys::CameraWidget>()) };
     let mut value: *const c_char = std::ptr::null();
     unsafe {
         let widget: *mut libgphoto2_sys::CameraWidget = std::mem::transmute_copy(w);
@@ -554,6 +668,41 @@ fn explain_kind(kind: ErrorKind, words: &str, code: &str) -> CameraError {
         return CameraError::NoFocus;
     }
     let known = [
+        (
+            "Mirror Up",
+            "Den Ring unter dem Moduswahlrad auf S stellen (steht auf Mup).",
+        ),
+        (
+            "In Mirror-up",
+            "Den Ring unter dem Moduswahlrad auf S stellen (steht auf Mup).",
+        ),
+        (
+            "2nd Release",
+            "Den Ring unter dem Moduswahlrad auf S stellen (steht auf Mup).",
+        ),
+        (
+            "Shutter Speed Time",
+            "Die Belichtungszeit steht auf „Time“. Bitte eine feste Zeit wählen.",
+        ),
+        (
+            "TTL error",
+            "Die Kamera hat ein Problem mit dem Objektiv. Objektiv abnehmen und wieder ansetzen.",
+        ),
+        (
+            "Lens is retracting",
+            "Das Objektiv ist eingefahren. Am Zoomring herausdrehen.",
+        ),
+        (
+            "Pending unretrieved",
+            "Die Kamera hängt am letzten Foto fest. Aus- und wieder einschalten.",
+        ),
+        (
+            "Hardware Error",
+            "Die Kamera meldet einen Defekt. Aus- und wieder einschalten.",
+        ),
+        ("ran full", "Die Speicherkarte in der Kamera ist voll."),
+        ("Store Full", "Die Speicherkarte in der Kamera ist voll."),
+        ("Unformatted", "Die Speicherkarte ist nicht formatiert."),
         ("Battery exhausted", "Der Akku der Kamera ist leer."),
         (
             "Temperature too high",
@@ -603,7 +752,7 @@ fn explain_kind(kind: ErrorKind, words: &str, code: &str) -> CameraError {
         | ErrorKind::Timeout => {
             "Die Kamera antwortet nicht. Aus- und wieder einschalten, Kabel prüfen.".to_string()
         }
-        ErrorKind::CameraBusy => "Die Kamera ist noch beschäftigt.".to_string(),
+        ErrorKind::CameraBusy => return CameraError::Busy,
         ErrorKind::NotSupported => "Diese Kamera kann das über USB nicht.".to_string(),
         _ if words.is_empty() => format!("Die Kamera meldet einen Fehler ({code})."),
         _ => format!("Die Kamera meldet: {words}"),
@@ -642,6 +791,19 @@ fn dial_hint(dial: Dial) -> Option<String> {
     };
     Some(format!(
         "Das Moduswahlrad der Kamera steht auf {at}. Bitte auf S stellen, dann kann die Fotobox die Belichtung selbst einstellen."
+    ))
+}
+
+/// Release modes that do not take the photo when told to.
+fn release_hint(mode: &str) -> Option<String> {
+    let at = match mode {
+        "Timer" => "Selbstauslöser",
+        "Mirror Up" => "Mup (Spiegelvorauslösung)",
+        "Remote" | "Quick Response Remote" | "Delayed Remote" => "Fernauslöser",
+        _ => return None,
+    };
+    Some(format!(
+        "Der Ring unter dem Moduswahlrad steht auf {at}. Bitte auf S (Einzelbild) stellen, sonst kommen die Fotos verspätet oder gar nicht."
     ))
 }
 

@@ -29,6 +29,8 @@ impl CameraBackend for MockCamera {
             backend: "mock",
             problem: None,
             hint: None,
+            battery: None,
+            manual_focus: false,
         }
     }
 

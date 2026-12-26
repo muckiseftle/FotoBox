@@ -39,6 +39,8 @@ impl CameraBackend for NoCamera {
             backend: "none",
             problem: None,
             hint: None,
+            battery: None,
+            manual_focus: false,
         }
     }
 

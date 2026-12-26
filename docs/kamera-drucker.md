@@ -36,7 +36,8 @@ Unter **Kamera & Drucker → Bildqualität** stehen die Werte des letzten Fotos 
 | Wie an der Kamera | unverändert | Blitzanlagen |
 
 Die Fotobox setzt außerdem die ISO-Automatik, die Belichtungskorrektur (**Helligkeit**) und die Rauschunterdrückung,
-bei A und M auch die Blende. Das Moduswahlrad lässt sich nicht per USB drehen: Steht es falsch, sagt die Seite das.
+bei A und M auch die Blende. Steht das Moduswahlrad auf P, A oder Automatik, stellt die Box per USB auf S um, wenn
+die Kamera das erlaubt (D7500: ja, solange der Computer die Kontrolle hat). Sonst sagt die Seite, was zu tun ist.
 Steht die Kamera auf M mit festem ISO-Wert, ändert „Automatisch“ nichts, denn so arbeitet man mit Blitzanlagen.
 Nach jedem Foto vergleicht die Box die Werte in der Datei mit den gewünschten und meldet, was die Kamera nicht
 übernimmt. **Probefoto machen** zeigt ein Bild und einen Ausschnitt in voller Größe, ohne es zu speichern.
@@ -44,6 +45,35 @@ Nach jedem Foto vergleicht die Box die Werte in der Datei mit den gewünschten u
 Die Kamera gilt als verbunden, bevor die Box etwas an ihr einstellt. Antwortet sie dabei nicht mehr oder stürzt der
 Treiber ab, verbindet die Box sie neu, lässt die Einstellungen in Ruhe und sagt das auf der Seite. Ein Tipp auf eine
 Stufe oder „Kamera neu suchen“ versucht es wieder.
+
+Was sonst noch Fotos verdirbt, bringt die Box vor dem ersten Foto in Ordnung (nicht bei „Wie an der Kamera“):
+
+| Einstellung an der Kamera | Folge | Die Box stellt |
+|---|---|---|
+| Belichtungsreihe, HDR | abwechselnd zu dunkle und zu helle Fotos | aus |
+| Spiegelvorauslösung (d3) | Foto bis zu 3 s nach „Lächeln“ | aus |
+| Adobe RGB | blasse Farben auf Handy und Druck | sRGB |
+| Spotmessung | Helligkeit hängt am weißen Hemd | Matrixmessung |
+| ein festes Fokusfeld | scharf ist die Wand zwischen zwei Leuten | automatische Messfeldwahl (sucht Gesichter) |
+
+Nur melden kann sie den Ring für die Aufnahmebetriebsart (Selbstauslöser, Mup, Fernauslöser), einen ausgeschalteten
+Autofokus und den Akku. Ab 20 % steht der Akkustand auch auf dem Gäste-Bildschirm.
+
+Ein Foto darf höchstens 30 Sekunden dauern, dann bekommt der Gast eine Meldung. Hängt der Treiber zwei Minuten,
+startet sich der Dienst neu; der Treiber selbst würde bis zu 1000 Sekunden warten.
+
+### Lange Feiern
+
+- **Strom:** Das Livebild leert den Akku in wenigen Stunden. Für die D7500 gibt es das Netzteil EH-5 mit dem
+  Akkufacheinsatz EP-5B. Nachbauten („Dummy-Akku“) melden der Kamera einen sinkenden Akkustand, bei etwa 1 % geht
+  das Livebild aus. Dann das Netzteil kurz aus- und einstecken.
+- **10 Minuten:** So lange läuft das Livebild einer Nikon am Stück (c4 „Ausschaltzeit des Monitors“ → „Live-View“).
+  Danach startet die Box es neu, jedes Foto setzt die Zeit zurück.
+- **Wärme:** Während der Diashow ruht das Livebild.
+- **Speicherkarte:** nicht nötig, solange im Systemmenü die „Auslösesperre“ auf „Aus“ steht (Werkseinstellung).
+
+Quellen: [Messungen an einer D7500](https://github.com/deniswsrosa/nikon-remote/blob/main/docs/d7500-ptp-notes.md),
+[Nikon-Handbuch](https://onlinemanual.nikonimglib.com/d7500/de/).
 
 Fällt die Kamera aus, wartet die Box 8 Sekunden und nimmt dann eine Webcam, falls es eine gibt. Sobald die Kamera
 zurück ist, übernimmt sie wieder.

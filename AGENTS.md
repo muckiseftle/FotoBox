@@ -43,7 +43,8 @@ Das Frontend wird nach `crates/snap-web/assets` gebaut und per `rust-embed` eing
   `gphoto.rs`. Belichtung: `exposure.rs` (Stufen, `next_time()` wählt die Zeit nach dem Licht im letzten Foto), gesetzt in
   `gphoto.rs::tune()`, nach jedem Foto gegen die EXIF-Werte geprüft (`check_shot`); Oberfläche `views/photo-quality.ts`.
   Einstellen darf nie die Verbindung kosten: Werte nur über `setting()` lesen (NULL-sicher), `caution.rs` merkt sich Abstürze,
-  `lost_contact()` → `hands_off` in `actor.rs`. Der Dienst meldet sich bei SIGTERM von der Kamera ab. Test ohne Kamera: `docs/kamera-drucker.md`.
+  `lost_contact()` → `hands_off` in `actor.rs`; der Treiber lässt sich nicht unterbrechen (`PATIENCE`, `STUCK`). Eigenheiten der
+  D7500: `choose_mode()`, `put_in_order()`, `look_around()` und die Doku. Der Dienst meldet sich bei SIGTERM von der Kamera ab. Test ohne Kamera: `docs/kamera-drucker.md`.
 - Drucker: Root-Helfer `/usr/lib/snapstation-os/printer-setup` (im `.deb`; udev, Start, Pfad-Unit über
   `SNAP_PRINTER_REQUEST`) richtet USB- und WLAN-Fotodrucker in CUPS ein, Ergebnis in `printer-setup.json`. Ausgaben von
   Systemprogrammen immer mit `LC_ALL=C` lesen: Die Box läuft auf Deutsch, und `lpstat` übersetzt.

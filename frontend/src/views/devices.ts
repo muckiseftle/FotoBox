@@ -65,6 +65,38 @@ function cameraStatus(cam: CameraInfo): HTMLElement {
   return line;
 }
 
+/** Battery and focus: what fails in the middle of a party. */
+function cameraDetails(cam: CameraInfo): (HTMLElement | '')[] {
+  if (cam.info.backend !== 'gphoto2') return [''];
+  const { battery, manual_focus } = cam.info;
+  return [
+    battery === null
+      ? ''
+      : battery > 20
+        ? h('p', { class: cls.muted }, `Akku der Kamera: ${battery} %`)
+        : notice(`Akku der Kamera: nur noch ${battery} %. Bald laden oder tauschen, sonst fällt das Livebild aus.`),
+    manual_focus
+      ? h('p', { class: cls.muted + ' text-pretty' }, 'Der Autofokus ist aus: Die Schärfe bleibt so, wie sie am Objektiv eingestellt ist. Zum Einschalten die Schalter an Kamera und Objektiv auf AF stellen.')
+      : '',
+    h(
+      'details',
+      {},
+      h('summary', { class: 'flex min-h-11 w-fit cursor-pointer items-center text-slate-300' }, 'Vor einer langen Feier'),
+      h(
+        'ul',
+        { class: 'list-disc space-y-1.5 pl-5 pt-1 text-slate-300 text-pretty' },
+        ...[
+          'Das Livebild leert einen Akku in wenigen Stunden. Am besten ein Netzteil benutzen (bei der Nikon D7500: EH-5 mit Akkufacheinsatz EP-5B) oder einen vollen Ersatzakku bereitlegen.',
+          'Nikon schaltet das Livebild nach 10 Minuten ab, die Fotobox startet es dann neu. Seltener passiert das, wenn im Kameramenü unter Individualfunktionen → c4 „Ausschaltzeit des Monitors“ → „Live-View“ die längste Zeit steht.',
+          'Eine leere Speicherkarte einlegen oder im Systemmenü der Kamera die „Auslösesperre“ auf „Aus“ lassen. Sonst löst sie ohne Karte nicht aus.',
+          'WLAN und Bluetooth (bei Nikon: SnapBridge) in der Kamera ausschalten.',
+          'Unter „Gäste-Bildschirm“ die Diashow einschalten: Solange sie läuft, ruht die Kamera und bleibt kühl.',
+        ].map((s) => h('li', {}, s)),
+      ),
+    ),
+  ];
+}
+
 function cameraHelp(cam: CameraInfo): HTMLElement {
   const steps = cam.tethering
     ? [
@@ -135,6 +167,7 @@ async function loadCamera(box: HTMLElement, seen: (cam: CameraInfo) => void): Pr
       { class: 'space-y-4' },
       cameraStatus(cam),
       cam.info.problem ? notice(cam.info.problem) : '',
+      ...cameraDetails(cam),
       cam.available.length ? field('Diese Kamera benutzen', sel) : '',
       detect,
       cam.info.backend === 'gphoto2' ? '' : cameraHelp(cam),

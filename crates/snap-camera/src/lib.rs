@@ -78,6 +78,10 @@ pub struct CameraInfo {
     pub problem: Option<String>,
     /// What the operator should change on the camera for better pictures.
     pub hint: Option<String>,
+    /// Charge of the camera's battery in percent, if it tells.
+    pub battery: Option<u8>,
+    /// The autofocus is switched off, on the body or the lens.
+    pub manual_focus: bool,
 }
 
 /// Coarse camera lifecycle state, broadcast to the UI for honest status.
@@ -99,6 +103,15 @@ pub struct CaptureResult {
     pub height: u32,
 }
 
+/// When a camera stopped answering.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Silence {
+    /// While it was asked something: switched off, a loose cable.
+    Asking,
+    /// Right after a setting was changed: maybe because of that.
+    Changing,
+}
+
 /// The latest preview frame (JPEG), shared cheaply across all live-view clients.
 pub type PreviewFrame = Option<Arc<Vec<u8>>>;
 
@@ -108,6 +121,10 @@ pub enum CameraError {
     NotConnected,
     #[error("Der Kamera-Dienst läuft nicht mehr. Bitte die Box neu starten.")]
     ActorGone,
+    #[error("Die Kamera braucht zu lange. Bitte noch einmal versuchen.")]
+    TooSlow,
+    #[error("Die Kamera ist noch beschäftigt. Bitte noch einmal versuchen.")]
+    Busy,
     #[error("Die Kamera konnte nicht scharfstellen")]
     NoFocus,
     #[error("{0}")]
@@ -133,11 +150,13 @@ pub trait CameraBackend {
     /// Set everything again if the operator turned the mode dial.
     fn recheck(&mut self) {}
 
-    /// The camera stopped answering while its settings were changed. It has to
-    /// be opened afresh.
-    fn lost_contact(&self) -> bool {
-        false
+    /// The camera stopped answering and has to be opened afresh.
+    fn lost_contact(&self) -> Option<Silence> {
+        None
     }
+
+    /// Read what may change by itself: battery, focus switch, release mode.
+    fn look_around(&mut self) {}
 
     /// Whether [`preview_frame`](Self::preview_frame) already waits for the
     /// camera's own frame clock (a streaming webcam). The actor then reads

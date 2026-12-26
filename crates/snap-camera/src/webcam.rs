@@ -117,6 +117,8 @@ impl CameraBackend for WebcamCamera {
             backend: "webcam",
             problem: None,
             hint: None,
+            battery: None,
+            manual_focus: false,
         }
     }
 
