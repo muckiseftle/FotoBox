@@ -1,208 +1,222 @@
-<div align="center">
+<p align="center">
+  <a href="https://github.com/muckiseftle/FotoBox/releases/latest"><img src="docs/bilder/titel.webp" width="100%" alt="SnapStation. Die Fotobox für Gastgeber, die mitfeiern wollen."></a>
+</p>
 
-# 📸 SnapStation
+<p align="center">
+  <a href="https://github.com/muckiseftle/FotoBox/releases/latest"><img src="https://img.shields.io/github/v/release/muckiseftle/FotoBox?label=Version&labelColor=272133&color=ffd447" alt="Aktuelle Version"></a>
+  <a href="https://github.com/muckiseftle/FotoBox/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/muckiseftle/FotoBox/ci.yml?branch=main&label=Tests&labelColor=272133" alt="Status der Tests"></a>
+  <a href="#lizenz"><img src="https://img.shields.io/badge/Lizenz-MIT%20oder%20Apache--2.0-8fe0c8?labelColor=272133" alt="Lizenz: MIT oder Apache-2.0"></a>
+</p>
 
-**Die eigenständige Foto-Box für Events — Aufnahme, Live-Vorschau, Chroma-Key,
-Druck und Teilen. Alles in einem Programm, komplett über den Browser bedienbar.**
+<p align="center">
+  <a href="#loslegen"><b>Loslegen</b></a> &nbsp;·&nbsp;
+  <a href="#das-kann-sie"><b>Funktionen</b></a> &nbsp;·&nbsp;
+  <a href="os/README.md"><b>Fertige Fotobox mit SnapStation-OS</b></a> &nbsp;·&nbsp;
+  <a href="#für-entwickler"><b>Für Entwickler</b></a>
+</p>
 
-[![CI](https://github.com/muckiseftle/FotoBox/actions/workflows/ci.yml/badge.svg)](https://github.com/muckiseftle/FotoBox/actions/workflows/ci.yml)
-[![Release](https://github.com/muckiseftle/FotoBox/actions/workflows/release.yml/badge.svg)](https://github.com/muckiseftle/FotoBox/releases)
-[![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#lizenz)
+SnapStation macht aus einem Laptop mit Kamera eine Fotobox. Gäste lösen selbst aus, sehen ihr Bild
+sofort, nehmen es per QR-Code mit oder drucken es. Alles läuft auf dem Gerät: keine Cloud, kein Konto,
+und auf der Feier muss es kein Internet geben.
 
-</div>
+## So läuft es auf der Feier
 
----
+<table>
+  <tr>
+    <td width="33%" valign="top"><img src="docs/bilder/schritt-1.webp" width="100%" alt="Startbildschirm mit Live-Bild und großem Auslöser"><br><b>1. Tippen</b><br>Das Live-Bild läuft, ein großer Knopf löst aus.</td>
+    <td width="33%" valign="top"><img src="docs/bilder/schritt-2.webp" width="100%" alt="Countdown bei 2, darunter füllt sich ein Fotostreifen"><br><b>2. Lächeln</b><br>Der Countdown füllt einen Fotostreifen, der Bildschirm blitzt mit.</td>
+    <td width="33%" valign="top"><img src="docs/bilder/schritt-3.webp" width="100%" alt="Fertiges Foto mit QR-Code und Druckknopf"><br><b>3. Mitnehmen</b><br>QR-Code scannen oder drucken. Danach ist die Box von selbst bereit für die Nächsten.</td>
+  </tr>
+</table>
 
-SnapStation verwandelt einen Rechner mit Kamera und Fotodrucker in eine
-bedienbare Foto-Station. Gäste lösen selbst aus, sehen ihr Bild sofort, drucken
-es und laden es per QR-Code aufs Handy. Bedient wird **alles im Web-Interface** —
-am Kiosk-Bildschirm genauso wie vom Handy aus.
+## Jedes Event sieht aus wie das eigene
 
-## ✨ Funktionen
+<p><img src="docs/bilder/events.webp" width="100%" alt="Dieselbe Fotobox mit drei Designs: Hochzeit, Geburtstag und Sommerfest"></p>
 
-- **Aufnahme** – DSLR/Systemkamera (via gphoto2) oder Mock-Kamera; Countdown mit Ton, Auslösen per Touch/Tastatur/Hardware-Taster
-- **Live-Vorschau** – flüssiger MJPEG-Stream; ein Kamera-Zugriff versorgt Kiosk **und** alle Handys gleichzeitig
-- **Chroma-Key (Herzstück)** – hochwertiges Keying mit weichen Kanten & Despill, **1-Klick-Auto-Kalibrierung** und ehrlichem Licht-Feedback
-- **Drucken** – Dye-Sub über CUPS, Auto-Druck, Druck-Limit, **klare Fehlermeldungen** („kein Papier", „Papierstau" …)
-- **Foto aufs Handy** – Netz vor Ort, eigenes Gäste-WLAN oder AirDrop (Beta); QR-Download + mobile Download-Seite, E-Mail-Versand (SMTP, mit Offline-Warteschlange)
-- **Galerie & Diashow** – durchblätterbare Galerie, Bildschirmschoner-Diashow nach Leerlauf
-- **Events** – jedes Event hat eigene Fotos, ein eigenes Design (Farben, Logo, Hintergrund, Fotorahmen) und eigene Einstellungen; beim Wechseln gilt sofort alles davon
-- **Export** – pro Event als ZIP, auf USB-Stick oder übers Netzwerk: QR-Code scannen, alle Fotos ansehen, auswählen oder komplett laden
-- **Looks & Rahmen** – Schwarz-Weiß, Sepia, Warm, Kühl; Rahmen-Baukasten mit Eventname und Datum; Bildschirm als Blitz
-- **Bildschirmtastatur** – für umgeklappte Convertibles und Touch-Displays ohne Tastatur
-- **Komfort** – Mehrsprachig (DE/EN), PWA (auf dem Handy installierbar), Einstellungen sperren sich selbst
+Farben, Logo, Hintergrund, Fotorahmen und alle Einstellungen gehören zum Event. Wer das Event wechselt,
+wechselt das ganze Design. Die Fotos bleiben sauber getrennt.
 
-## 🚀 Schnellstart
+## Das Foto kommt aufs Handy
 
-1. Lade den Installer für dein System von der **[Releases-Seite](https://github.com/muckiseftle/FotoBox/releases)**:
+<p><img src="docs/bilder/handy.webp" width="100%" alt="Fertiges Foto auf der Box, dasselbe Foto auf dem Handy und die Übersicht aller Fotos eines Events"></p>
 
-   | System | Datei | Start |
-   |--------|-------|-------|
-   | **Windows** | `SnapStation-Setup.exe` (oder portables `.zip`) | Installieren bzw. `snapstation.exe` doppelklicken |
-   | **macOS** | `SnapStation-macos.dmg` | DMG öffnen → Doppelklick auf `Installieren.command` (siehe Hinweis unten) |
-   | **Linux** | `install.sh` (Station) oder portables `.tar.gz` | `sudo bash install.sh` bzw. `./snapstation` |
-   | **Debian/Ubuntu** | `snapstation_<version>_amd64.deb` | `sudo apt install ./snapstation_….deb` (Dienst auf Port 80, Auto-Update) |
-   | **Eigenes Gerät (Kiosk-OS)** | `SnapStation-OS-<version>-amd64.iso` | auf USB-Stick schreiben, davon starten, „Installieren“ — siehe unten |
+| Weg | Für wen | Was es braucht |
+|:--|:--|:--|
+| **Gäste-WLAN** | jedes Handy | nur die Box mit SnapStation-OS, kein Internet. Einmal scannen, verbinden, das Foto öffnet sich |
+| **Netz vor Ort** | jedes Handy | Box und Gäste im selben WLAN |
+| **AirDrop** (Beta) | iPhone, iPad, Mac | SnapStation-OS und eine passende WLAN-Karte |
+| **E-Mail** | alle | Internet und ein E-Mail-Konto zum Versenden |
 
-2. **Starten.** SnapStation öffnet automatisch den Browser auf `http://localhost:8080`.
-3. **Ersteinrichtung:** Admin-Passwort, Event-Name und Sprache festlegen — fertig.
+Nach der Feier holst du alle Fotos auf einmal: als ZIP, auf einen USB-Stick oder über einen QR-Code, mit dem
+man alle Bilder ansehen, auswählen und laden kann.
 
-> Vom Handy aus erreichbar: Rechner und Handy im selben WLAN, dann `http://<IP-des-Rechners>:8080` öffnen (oder den QR-Code am Kiosk scannen).
+## Einstellen ohne Tastatur
 
-> **macOS: „SnapStation ist beschädigt und kann nicht geöffnet werden"?**
-> Die App ist **nicht** defekt. SnapStation ist ein Open-Source-Projekt ohne bezahltes
-> Apple-Entwicklerzertifikat; macOS markiert nicht notarisierte Downloads pauschal als
-> „beschädigt" (Gatekeeper-Quarantäne). Lösung: Im DMG einfach `Installieren.command`
-> doppelklicken — das Skript kopiert die App nach „Programme" und entfernt die Markierung.
-> Alternativ von Hand: App nach „Programme" ziehen und im Terminal einmalig
-> `xattr -cr /Applications/SnapStation.app` ausführen, danach startet die App normal.
+<p><img src="docs/bilder/einstellungen.webp" width="100%" alt="Design-Einstellungen eines Events und die Anmeldung mit Bildschirmtastatur"></p>
 
-> **Safari: „Die Steuerung ist fehlgeschlagen … Modus ‚HTTPS-Only'" (WebKitErrorDomain:305)?**
-> SnapStation läuft lokal über HTTP (`http://localhost:8080`). Safaris Modus
-> „Nur HTTPS" / „Vor dem Verbinden über HTTP warnen" blockiert das in manchen
-> Safari-Versionen komplett — ein [bekannter Safari-Fehler](https://bugs.webkit.org/show_bug.cgi?id=284559),
-> den Apple inzwischen behoben hat. Bis das Update ankommt:
-> **Safari → Einstellungen → Erweitert** → die Option „Vor dem Verbinden mit einer
-> Website über HTTP warnen" (bzw. „Nur HTTPS") **deaktivieren** — oder SnapStation
-> einfach in einem anderen Browser (Chrome, Firefox) unter `http://localhost:8080` öffnen.
+Erst das Event wählen, dann erscheinen seine Einstellungen. Ist der Laptop zum Tablet umgeklappt, kommt beim
+Tippen eine Bildschirmtastatur. Es geht auch bequem vom Handy oder von einem anderen Rechner im selben Netz.
 
-## 💻 SnapStation-OS (fertige Fotobox, z. B. Lenovo ThinkPad X13)
+## Das kann sie
 
-Ein eigenes, auf **Debian 13** basierendes Betriebssystem: vom USB-Stick
-installieren (ohne Fragen, ca. 10 Minuten) – danach startet das Gerät direkt
-in die Fotobox im Vollbild. Alle Treiber für das ThinkPad X13 (Intel & AMD,
-WLAN, Audio, Grafik, Firmware-Updates) sind dabei; SnapStation, Sicherheits-
-und Treiber-Updates kommen automatisch. Wartungsmenü: **Strg + Alt + F2**.
+| Bereich | Das ist drin |
+|:--|:--|
+| **Aufnehmen** | Webcam oder Spiegelreflex (unter Linux), Live-Bild, Countdown mit Ton, Bildschirm als Blitz, Collagen |
+| **Gestalten** | Looks wie Schwarz-Weiß und Sepia, Rahmen mit Name und Datum, eigene Logos und Rahmen |
+| **Hintergrund tauschen** | Greenscreen mit weichen Kanten, stellt sich auf Knopfdruck selbst ein |
+| **Drucken** | auf Knopfdruck oder automatisch, mit Limit pro Foto und klaren Meldungen wie „kein Papier“ |
+| **Zeigen** | Galerie zum Blättern, Diashow, wenn niemand vor der Box steht, Deutsch und Englisch |
+| **Schützen** | Einstellungen nur mit Passwort, sie sperren sich nach einer Pause von selbst |
 
-**Fotos aufs Handy mit einem QR-Code:** Das Gäste-WLAN der Fotobox braucht
-weder Internet noch App – scannen, „Verbinden“ tippen, und das eigene Foto
-öffnet sich von selbst auf dem Handy.
-Alternativ (Beta): **AirDrop** direkt aufs iPhone – ganz ohne WLAN-Wechsel.
+## Loslegen
 
-➡️ Anleitung und Details: **[os/README.md](os/README.md)**
+| System | Datei | So geht es |
+|:--|:--|:--|
+| **Windows** | [SnapStation-Setup.exe](https://github.com/muckiseftle/FotoBox/releases/latest/download/SnapStation-Setup.exe) | Installieren und starten |
+| **macOS** | [SnapStation-macos.dmg](https://github.com/muckiseftle/FotoBox/releases/latest/download/SnapStation-macos.dmg) | Öffnen, dann `Installieren.command` doppelklicken |
+| **Linux** | [SnapStation-linux-x86_64.tar.gz](https://github.com/muckiseftle/FotoBox/releases/latest/download/SnapStation-linux-x86_64.tar.gz) | Entpacken, `./snapstation` starten oder mit `sudo bash install.sh` fest einrichten |
+| **Debian, Ubuntu** | [`snapstation_…_amd64.deb`](https://github.com/muckiseftle/FotoBox/releases/latest) | `sudo apt install ./snapstation_….deb`, läuft als Dienst auf Port 80 und aktualisiert sich selbst |
+| **Eigenes Gerät** | [`SnapStation-OS-…-amd64.iso`](https://github.com/muckiseftle/FotoBox/releases/latest) | Auf einen USB-Stick schreiben und davon starten |
 
-## 📲 Als App installieren (PWA)
+Unter Windows, macOS und Linux öffnet sich danach der Browser mit `http://localhost:8080`. Event-Name, Passwort und Sprache eingeben, fertig.
 
-SnapStation ist eine installierbare Web-App — einmal installiert, startet sie
-wie eine native App im Vollbild (eigenes Icon, ohne Browser-Leiste):
+### Fertige Fotobox mit SnapStation-OS
 
-| Gerät | So installierst du |
-|-------|--------------------|
-| **iPhone/iPad** (Safari) | Seite öffnen → **Teilen-Symbol** → **„Zum Home-Bildschirm"** |
-| **Android** (Chrome) | Menü **⋮** → **„App installieren"** bzw. „Zum Startbildschirm hinzufügen" |
-| **Mac** (Safari) | Menü **Ablage → „Zum Dock hinzufügen"** |
-| **Mac/Windows/Linux** (Chrome/Edge) | **Installieren-Symbol** rechts in der Adressleiste (Monitor mit Pfeil) |
+Ein eigenes System auf Basis von Debian 13, zugeschnitten auf Laptops wie das Lenovo ThinkPad X13. Es
+installiert sich vom USB-Stick ohne Rückfragen in etwa 10 Minuten. Danach startet das Gerät direkt in die
+Fotobox und hält sich selbst aktuell. **[Zur Anleitung](os/README.md)**
 
-> Hinweis: Die „echte" PWA-Installation mit Offline-Cache bieten Chrome & Co. nur
-> auf dem Rechner selbst (`localhost`) oder über HTTPS an. Vom Handy aus (über die
-> WLAN-Adresse) funktioniert „Zum Home-Bildschirm" auf iOS und Android trotzdem —
-> die App öffnet dann im Vollbild mit eigenem Icon.
+> [!CAUTION]
+> Die Installation löscht alles, was vorher auf der Festplatte des Geräts war.
 
-## 🖥️ Bedienung
+### Hilfe beim Start
 
-- **Kiosk** (`/`) – die Gäste-Vollbildansicht: auslösen, Countdown, Ergebnis mit Drucken & QR-Code.
-- **Galerie** (`/#/gallery`) – alle Fotos, Großansicht, Download, QR.
-- **Admin** – das **⚙-Zahnrad** oben rechts im Kiosk → Login. Zuerst ein **Event** wählen, dann erscheinen
-  seine Einstellungen: Aufnahme · Design · Collage · Hintergrund · Foto aufs Handy · Drucken · Gäste-Bildschirm · Zeiten.
-  Darunter steht, was für die ganze Box gilt: Internet · Kamera & Drucker · E-Mail-Konto · Bedienung & Schutz · System.
-- **Handy** – QR scannen → Foto herunterladen oder per E-Mail schicken.
+<details>
+<summary><b>macOS meldet „SnapStation ist beschädigt“</b></summary>
+<br>
 
-## 🎛️ Hardware-Unterstützung
+Die App ist in Ordnung. Sie hat nur kein bezahltes Apple-Zertifikat, und macOS nennt solche Downloads
+pauschal beschädigt. `Installieren.command` im DMG erledigt das für dich. Von Hand geht es so: App nach
+„Programme“ ziehen und einmal im Terminal ausführen:
 
-SnapStation ist auf **allen drei Systemen voll funktionsfähig** — echte Aufnahme über
-eine **Webcam** (USB oder eingebaut) und echter **Druck** auf den Standard-/gewählten
-Drucker:
+```bash
+xattr -cr /Applications/SnapStation.app
+```
 
-| Plattform | Web/Chroma/Teilen/Branding | Webcam (Aufnahme + Live-View) | DSLR via gphoto2 | Drucken |
-|-----------|:--:|:--:|:--:|:--:|
-| **Linux** (Ubuntu) | ✅ | ✅ (v4l2) | ✅ | ✅ CUPS |
-| **macOS** | ✅ | ✅ (AVFoundation) | ⏳ optional | ✅ CUPS |
-| **Windows** | ✅ | ✅ (Media Foundation) | – | ✅ (Standarddrucker) |
+Beim ersten Start fragt macOS nach der Kamera. Bitte erlauben.
+</details>
 
-- **Kamera-Auswahl** (auto): tethered **DSLR** (Linux) → **Webcam** (alle Systeme) → Mock.
-  Erzwingbar per `SNAP_CAMERA=webcam|gphoto|mock`.
-- **Druck:** Linux/macOS über **CUPS** (Dye-Sub-Treiber), Windows über den Windows-Druckpfad.
-- **macOS:** beim ersten Start die **Kamera-Freigabe** bestätigen (TCC-Abfrage).
-- Ohne angeschlossene Kamera/Drucker läuft alles weiter mit Mock-Backends (zum Einrichten).
+<details>
+<summary><b>Safari meldet „Modus HTTPS-Only“ (WebKitErrorDomain:305)</b></summary>
+<br>
 
-## ⚙️ Konfiguration
+SnapStation läuft auf deinem Gerät über HTTP. Manche Safari-Versionen blockieren das wegen eines
+[bekannten Fehlers](https://bugs.webkit.org/show_bug.cgi?id=284559). Entweder unter Safari → Einstellungen →
+Erweitert die Warnung vor HTTP-Websites ausschalten oder `http://localhost:8080` in Chrome oder Firefox öffnen.
+</details>
 
-Standardmäßig ist keine Konfiguration nötig — alles wird im Web-Interface eingestellt.
-Für Sonderfälle gibt es Umgebungsvariablen:
+<details>
+<summary><b>Als App aufs Handy oder auf den Rechner legen</b></summary>
+<br>
+
+| Gerät | So geht es |
+|:--|:--|
+| iPhone, iPad | In Safari **Teilen** → **Zum Home-Bildschirm** |
+| Android | In Chrome Menü **⋮** → **App installieren** oder **Zum Startbildschirm hinzufügen** |
+| Mac | In Safari **Ablage** → **Zum Dock hinzufügen** |
+| Windows, Linux, Mac | In Chrome oder Edge das **Installieren-Symbol** in der Adressleiste |
+
+Vom Handy erreichst du die Box unter `http://<IP-des-Rechners>:8080`, wenn beide im selben WLAN sind.
+</details>
+
+<details>
+<summary><b>Welche Kameras und Drucker gehen?</b></summary>
+<br>
+
+| System | Webcam | Spiegelreflex (gphoto2) | Drucker |
+|:--|:--|:--|:--|
+| Linux | ja | ja | alle, die CUPS kennt, auch Fotodrucker |
+| macOS | ja | noch nicht | alle, die CUPS kennt |
+| Windows | ja | nein | alle installierten Drucker |
+
+SnapStation nimmt eine Spiegelreflex, wenn eine angeschlossen ist, sonst die Webcam. Ohne Kamera oder Drucker
+läuft alles mit einer Testkamera weiter, praktisch zum Einrichten zu Hause.
+</details>
+
+## Sicherheit und Privatsphäre
+
+- Fotos bleiben auf der Box. Jedes Foto hat einen eigenen Link, den man nicht erraten kann.
+- Der Link für ein ganzes Event zeigt allen, die ihn haben, alle Fotos dieses Events. Er läuft auf Wunsch ab und
+  lässt sich jederzeit schließen.
+- Einstellungen sind durch ein Passwort geschützt (Argon2, Sitzung in einem HttpOnly-Cookie).
+- AirDrop sendet nur und nimmt nichts an.
+- Die Box ist für das eigene Netz gedacht und spricht HTTP. Wer sie ins Internet stellt, braucht einen
+  Reverse-Proxy mit TLS davor.
+
+## Für Entwickler
+
+Ein einziges Programm in Rust (Tokio, Axum, SQLite), die Oberfläche in TypeScript mit Tailwind ist darin
+eingebettet. Zum Bauen brauchst du Rust (stable) und Node.js ab Version 20.
+
+```bash
+cd frontend && npm install && npm run build && cd ..
+cargo run -p snap-bin --release
+```
+
+<details>
+<summary><b>Aufbau des Projekts</b></summary>
+<br>
+
+| Ordner | Inhalt |
+|:--|:--|
+| `frontend/` | Oberfläche: Vite, TypeScript, Tailwind, PWA |
+| `crates/snap-core/` | Datenbank, Events, Einstellungen |
+| `crates/snap-camera/` | Webcam, gphoto2, Testkamera |
+| `crates/snap-imaging/` | Greenscreen, Looks, Rahmen, Collagen |
+| `crates/snap-print/` | Drucken unter Linux, macOS und Windows |
+| `crates/snap-web/` | Webserver, Live-Bild, Anmeldung, Export |
+| `snap-bin/` | Das Programm `snapstation` |
+| `os/`, `packaging/` | SnapStation-OS und Pakete |
+| `docs/brand/` | [Marke](docs/brand/marke.md): Farben, Schriften, Logo |
+
+Ein einzelner Baustein besitzt die Kamera und versorgt damit alle Bildschirme. So kommen sich Live-Bild und
+Auslösen nicht in die Quere.
+</details>
+
+<details>
+<summary><b>Umgebungsvariablen</b></summary>
+<br>
+
+Normalerweise brauchst du keine davon, alles lässt sich in der Oberfläche einstellen.
 
 | Variable | Standard | Zweck |
-|----------|----------|-------|
-| `SNAP_BIND` | `0.0.0.0:8080` | Adresse/Port des Webservers |
-| `SNAP_DATA_DIR` | `./data` (Desktop) · `/var/lib/snapstation` (Linux-Dienst) | Datenbank + Fotos |
-| `SNAP_NO_OPEN` | – | gesetzt = Browser **nicht** automatisch öffnen |
-| `SNAP_CAMERA` | (auto) | `mock` erzwingt die Mock-Kamera |
-| `SNAP_PRINTER` | (auto) | `mock` erzwingt den Mock-Drucker |
+|:--|:--|:--|
+| `SNAP_BIND` | `0.0.0.0:8080` | Adresse und Port |
+| `SNAP_DATA_DIR` | `./data`, als Linux-Dienst `/var/lib/snapstation` | Datenbank und Fotos |
+| `SNAP_NO_OPEN` | leer | gesetzt: Browser nicht automatisch öffnen |
+| `SNAP_CAMERA` | automatisch | `webcam`, `gphoto` oder `mock` erzwingen |
+| `SNAP_PRINTER` | automatisch | `mock` erzwingt den Testdrucker |
+</details>
 
-## 🔧 Aus dem Quellcode bauen
-
-Voraussetzungen: **Rust** (stable) und **Node.js 20+**.
-
-```bash
-# 1. Frontend bauen (Output -> crates/snap-web/assets, wird ins Binary eingebettet)
-cd frontend && npm install && npm run build && cd ..
-
-# 2. App bauen & starten
-cargo run -p snap-bin --release
-# -> Browser öffnet http://localhost:8080
-```
-
-Tests & Linting:
+<details>
+<summary><b>Prüfen und veröffentlichen</b></summary>
+<br>
 
 ```bash
-cargo test --workspace
+cd frontend && npx tsc --noEmit -p . && npm run build && cd ..
+cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
 ```
 
-## 🏗️ Architektur
+Eine neue Version entsteht, sobald auf `main` eine höhere Versionsnummer steht (in `Cargo.toml` und
+`installer/windows/snapstation.iss`). GitHub baut dann alle Pakete und das ISO.
+</details>
 
-Ein einzelner Rust-Prozess (Tokio + Axum). Ein **Kamera-Aktor** besitzt die Kamera
-exklusiv, sodass Live-Vorschau und Auslösen ohne „Gerät belegt"-Konflikte ineinander
-übergehen. Die Bildpipeline (Chroma-Key, Thumbnails) läuft auf einem Blocking-Pool.
+## Lizenz
 
-```
-frontend/            Vite + TypeScript + Tailwind + PWA  →  eingebettet via rust-embed
-crates/
-  snap-core/         Domänentypen, Config (in DB), SQLite/sqlx, Tokens
-  snap-camera/       Kamera-Aktor: MockCamera (alle OS) + gphoto2 (Linux)
-  snap-imaging/      Chroma-Key (Soft-Matte + Despill), Thumbnails, Komposition
-  snap-print/        Druck: CUPS (Linux) + Mock
-  snap-web/          Axum: REST + MJPEG-Live-View + Auth + eingebettete PWA
-snap-bin/            Binary `snapstation`
-```
+Wahlweise [MIT](LICENSE-MIT) oder [Apache-2.0](LICENSE-APACHE). Das optionale AirDrop-Paket in
+[`third_party/`](third_party/README.md) enthält eigenständige Programme unter GPL-2.0 und GPL-3.0. Sie laufen
+getrennt und sind nicht Teil von SnapStation.
 
-## 🔒 Sicherheit
-
-- **Admin-Authentifizierung:** Konfigurations- & Mutations-Endpunkte erfordern Login
-  (Argon2-Passwort → HttpOnly/SameSite-Cookie). Gäste-Funktionen bleiben offen.
-- **Foto-Privatsphäre:** nicht erratbare Share-Tokens statt hochzählbarer IDs.
-- **Event-Link** (Export übers Netzwerk): wer ihn hat, sieht alle Fotos des Events. Er ist nicht erratbar,
-  läuft auf Wunsch ab und lässt sich jederzeit schließen.
-- **Uploads** werden dekodiert & neu kodiert; SQL ist parametrisiert; Dateipfade kommen
-  aus der DB, nicht aus URL-Eingaben.
-- **AirDrop (SnapStation-OS, optional):** nur senden, kein Empfang; Firewall auf `awdl0`;
-  die Steuerung ist nur am Kiosk (localhost) und für den Admin erreichbar.
-- Für eine geschlossene Event-Station ausgelegt (LAN/Hotspot, HTTP). Bei exponierten
-  Setups einen TLS-Reverse-Proxy davorsetzen.
-
-## 📦 Releases
-
-Bei jedem Versions-Tag (`v*`) baut GitHub Actions automatisch die Installer für
-Windows, macOS und Linux und hängt sie an ein GitHub-Release.
-
-```bash
-git tag v0.1.0 && git push origin v0.1.0
-```
-
-## 📄 Lizenz
-
-Wahlweise unter **MIT** ([LICENSE-MIT](LICENSE-MIT)) oder **Apache-2.0**
-([LICENSE-APACHE](LICENSE-APACHE)).
-
-Ausnahme: Das optionale AirDrop-Zusatzpaket in [`third_party/`](third_party/README.md)
-enthält fremde Programme unter **GPL-2.0** bzw. **GPL-3.0**. Sie laufen als eigene
-Prozesse und werden nicht in SnapStation hineinkompiliert.
+<sub>Die Bildschirmfotos zeigen die echte Oberfläche mit gezeichneten Beispielfotos.</sub>
