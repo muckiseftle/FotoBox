@@ -12,6 +12,8 @@ export interface CameraModel {
   backend: string;
   /** Why a connected camera is not in use, in plain words. */
   problem: string | null;
+  /** What to change on the camera for better pictures. */
+  hint: string | null;
 }
 
 export interface Status {
@@ -116,6 +118,9 @@ export type Look = 'none' | 'bw' | 'sepia' | 'warm' | 'cool';
 
 /** All simple settings (backend: options.rs). Most belong to the active event. */
 export interface Options {
+  camera_light: LightMode;
+  /** Thirds of a stop. */
+  camera_brightness: number;
   countdown_seconds: number;
   countdown_sound: boolean;
   shutter_sound: boolean;
@@ -204,6 +209,27 @@ export interface CameraInfo {
   available: { index: number; name: string }[];
   /** Whether cameras can be driven over USB on this system. */
   tethering: boolean;
+  /** Values of the last photo; null without one (or for webcams). */
+  shot: Exposure | null;
+}
+
+export interface Exposure {
+  iso: number | null;
+  seconds: number | null;
+  aperture: number | null;
+  /** Exposure compensation in stops. */
+  bias: number | null;
+  flash: boolean;
+}
+
+/** What the booth sets on a camera on USB (backend: exposure.rs). */
+export type LightMode = 'auto' | 'camera' | 'quiet' | 'motion';
+
+/** A photo to judge the picture by; both images are data URLs. */
+export interface TestPhoto {
+  shot: Exposure | null;
+  whole: string;
+  detail: string;
 }
 
 /** Guest WiFi state: off | manual (QR only) | pending | active | error. */
@@ -494,6 +520,7 @@ export const api = {
       method: 'POST',
     }),
 
+  testPhoto: () => request<TestPhoto>('/api/camera/test', { method: 'POST' }),
   capture: (opts: { look?: Look; collage?: boolean } = {}) => request<Photo>('/api/capture', json('POST', opts)),
   deletePhoto: (token: string) =>
     request<{ ok: boolean }>(`/api/photos/${token}`, { method: 'DELETE' }),

@@ -116,6 +116,7 @@ impl CameraBackend for WebcamCamera {
             port: "webcam".to_string(),
             backend: "webcam",
             problem: None,
+            hint: None,
         }
     }
 

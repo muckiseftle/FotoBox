@@ -2,10 +2,12 @@ import { api, type CameraInfo, type PrinterInfo, type PrinterList } from '../api
 import { field, section } from '../form';
 import { every } from '../lifecycle';
 import { options, saveOptions } from '../options';
+import { photoQuality } from './photo-quality';
 import { h, clear, cls, adminPage, busy, icon, label, statusLine, toast } from '../ui';
 
 export async function renderDevices(app: HTMLElement): Promise<void> {
   clear(app);
+  const quality = photoQuality();
   const cameraBox = h('div', {}, h('p', { class: cls.muted }, 'Wird gesucht …'));
   const printerBox = h('div', {}, h('p', { class: cls.muted }, 'Wird gesucht …'));
   app.append(
@@ -14,10 +16,11 @@ export async function renderDevices(app: HTMLElement): Promise<void> {
       'Kamera & Drucker',
       'Was an dieser Fotobox angeschlossen ist. Gilt für alle Events. Neu Angestecktes erscheint hier von selbst.',
       section('Kamera', '', cameraBox),
+      quality.el,
       section('Drucker', '', printerBox),
     ),
   );
-  await Promise.all([watchCamera(cameraBox), watchPrinters(printerBox)]);
+  await Promise.all([watchCamera(cameraBox, quality.update), watchPrinters(printerBox)]);
 }
 
 /** Never redraw under the operator's fingers. */
@@ -37,8 +40,8 @@ function notice(text: string, tone: 'warning' | 'error' = 'warning'): HTMLElemen
 const cameraKey = (c: Pick<CameraInfo, 'info' | 'state'>) =>
   JSON.stringify([c.info, ['error', 'disconnected'].includes(c.state.state) ? c.state : 'ok']);
 
-async function watchCamera(box: HTMLElement): Promise<void> {
-  let shown = await loadCamera(box);
+async function watchCamera(box: HTMLElement, seen: (cam: CameraInfo) => void): Promise<void> {
+  let shown = await loadCamera(box, seen);
   let asking = false;
   every(2_500, () => {
     if (asking || inUse(box)) return;
@@ -46,7 +49,7 @@ async function watchCamera(box: HTMLElement): Promise<void> {
     void api
       .status()
       .then(async (s) => {
-        if (cameraKey(s.camera) !== shown) shown = await loadCamera(box);
+        if (cameraKey(s.camera) !== shown) shown = await loadCamera(box, seen);
       })
       .catch(() => undefined)
       .finally(() => (asking = false));
@@ -83,7 +86,7 @@ function cameraHelp(cam: CameraInfo): HTMLElement {
   );
 }
 
-async function loadCamera(box: HTMLElement): Promise<string> {
+async function loadCamera(box: HTMLElement, seen: (cam: CameraInfo) => void): Promise<string> {
   let cam: CameraInfo;
   try {
     cam = await api.getCamera();
@@ -91,6 +94,7 @@ async function loadCamera(box: HTMLElement): Promise<string> {
     box.replaceChildren(notice(e instanceof Error ? e.message : String(e), 'error'));
     return '';
   }
+  seen(cam);
 
   const detect = h('button', { type: 'button', class: cls.ghost }, ...label('Kamera neu suchen', 'refresh')) as HTMLButtonElement;
   detect.addEventListener('click', () =>
@@ -102,7 +106,7 @@ async function loadCamera(box: HTMLElement): Promise<string> {
       } catch (e) {
         toast(e instanceof Error ? e.message : 'Keine Kamera gefunden', 'error');
       }
-      await loadCamera(box);
+      await loadCamera(box, seen);
     }),
   );
   const sel = h(
@@ -116,7 +120,7 @@ async function loadCamera(box: HTMLElement): Promise<string> {
         } catch (e) {
           toast(e instanceof Error ? e.message : 'Nicht gespeichert', 'error');
         }
-        await loadCamera(box);
+        await loadCamera(box, seen);
       },
     },
     h('option', { value: '' }, cam.tethering ? 'Automatisch (Kamera per USB, sonst Webcam)' : 'Automatisch'),

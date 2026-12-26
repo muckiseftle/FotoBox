@@ -265,10 +265,11 @@ jobs:
 
   # Bootable SnapStation OS (Debian 13 + kiosk) as ISO, built with live-build
   # from the .deb above. Runs after the release exists and adds the image.
-  # Needs only the Linux .deb: a missing macOS runner must not cost the ISO.
+  # Needs only the Linux .deb: a missing macOS runner must not cost the ISO
+  # (GitHub then calls the job "cancelled"). "skipped": nothing to release.
   os-image:
     needs: package
-    if: always() && (needs.package.result == 'success' || needs.package.result == 'failure')
+    if: always() && needs.package.result != 'skipped'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

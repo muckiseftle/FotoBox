@@ -29,7 +29,10 @@ async fn main() -> anyhow::Result<()> {
     let url = format!("http://{host}:{}", bind.port());
 
     let db = snap_core::db::connect(&config.db_path).await?;
-    let camera = snap_camera::spawn_auto(snap_web::camera_preference(&db).await);
+    let camera = snap_camera::spawn_auto(
+        snap_web::camera_preference(&db).await,
+        snap_web::camera_light(&db).await,
+    );
     let printer = Arc::new(snap_print::PrintService::detect());
 
     println!("\n  ▶ SnapStation läuft:  {url}\n    (im Browser öffnen · Strg+C zum Beenden)\n");

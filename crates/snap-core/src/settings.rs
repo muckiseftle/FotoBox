@@ -69,6 +69,11 @@ pub mod keys {
     pub const CAMERA_SOURCE: &str = "camera_source";
     /// Which webcam index to use when several are present.
     pub const CAMERA_INDEX: &str = "camera_index";
+    /// What the booth sets on a camera: `auto`, `camera` (nothing), `quiet`
+    /// or `motion`.
+    pub const CAMERA_LIGHT: &str = "camera_light";
+    /// Brighter or darker photos, in thirds of a stop.
+    pub const CAMERA_BRIGHTNESS: &str = "camera_brightness";
     /// Live-preview mode: `live` (always), `on_demand` (only after pressing the
     /// shutter), or `off` (show the kiosk background image instead).
     pub const PREVIEW_MODE: &str = "preview_mode";

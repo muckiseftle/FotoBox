@@ -10,6 +10,8 @@ snap-core = { workspace = true }
 tokio = { workspace = true }
 bytes = { workspace = true }
 image = { workspace = true }
+# ISO, shutter speed and aperture of the last photo.
+kamadak-exif = "0.6"
 serde = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }

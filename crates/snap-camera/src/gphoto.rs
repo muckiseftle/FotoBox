@@ -6,6 +6,10 @@
 //! Tested against libgphoto2's virtual Nikon D750 (`--enable-vusb`), see
 //! `docs/kamera-drucker.md`.
 
+use crate::exposure::{
+    self, best_aperture, nearest_bias, nearest_time, next_time, same_time, Dial, Exposure, Light,
+    LightSettings,
+};
 use crate::{CameraBackend, CameraError, CameraInfo, CaptureResult};
 use gphoto2::error::ErrorKind;
 use gphoto2::libgphoto2_sys;
@@ -23,6 +27,29 @@ pub struct GPhotoCamera {
     nikon: bool,
     /// The mirror is up for the live view.
     live: bool,
+    light: LightSettings,
+    /// The shutter speed to set; [`Light::Auto`] adapts it to the light.
+    seconds: f64,
+    /// The shutter speed the next photo should have.
+    expected: Option<f64>,
+    dial: Dial,
+    /// What the operator has to change on the camera.
+    hint: Option<String>,
+    /// What the last photo showed, on top of that.
+    shot_hint: Option<String>,
+    /// Photos in a row with another shutter speed than asked for.
+    misses: u32,
+}
+
+/// What became of a setting.
+#[derive(Debug, PartialEq, Eq)]
+enum Setting {
+    /// It has the wanted value.
+    Done,
+    /// The camera has it, but refuses the value.
+    Refused,
+    /// The camera does not have it.
+    Missing,
 }
 
 /// What was last logged: a live view that cannot start fails several times a
@@ -107,6 +134,13 @@ impl GPhotoCamera {
             model,
             port: desc.port.clone(),
             live: false,
+            light: LightSettings::default(),
+            seconds: 0.0,
+            expected: None,
+            dial: Dial::Unknown,
+            hint: None,
+            shot_hint: None,
+            misses: 0,
         };
         cam.prepare();
         Ok(cam)
@@ -150,6 +184,156 @@ impl GPhotoCamera {
         }
     }
 
+    /// Set a choice. `pick` gets the current value and everything on offer and
+    /// answers with the wanted one, or `None` to leave it.
+    fn choose(&self, key: &str, pick: impl Fn(&str, &[String]) -> Option<String>) -> Setting {
+        let Ok(w) = self.camera.config_key::<RadioWidget>(key).wait() else {
+            return Setting::Missing;
+        };
+        let current = w.choice();
+        let choices: Vec<String> = w.choices_iter().collect();
+        let Some(wanted) = pick(&current, &choices) else {
+            return Setting::Missing;
+        };
+        if wanted == current {
+            return Setting::Done;
+        }
+        let set = w
+            .set_choice(&wanted)
+            .and_then(|()| self.camera.set_config(&w).wait());
+        match set {
+            Ok(()) => {
+                tracing::info!("camera: {key} {current} -> {wanted}");
+                Setting::Done
+            }
+            Err(e) => {
+                tracing::debug!("camera: {key} stays at {current}: {e}");
+                Setting::Refused
+            }
+        }
+    }
+
+    fn iso_is_automatic(&self) -> bool {
+        [("isoauto", "On"), ("autoiso", "On"), ("iso", "Auto")]
+            .into_iter()
+            .any(|(key, on)| {
+                let w = self.camera.config_key::<RadioWidget>(key).wait();
+                w.is_ok_and(|w| w.choice() == on)
+            })
+    }
+
+    fn read_dial(&self) -> Dial {
+        ["expprogram", "autoexposuremodedial", "autoexposuremode"]
+            .into_iter()
+            .find_map(|key| self.camera.config_key::<RadioWidget>(key).wait().ok())
+            .map_or(Dial::Unknown, |w| Dial::parse(&w.choice()))
+    }
+
+    /// Give the camera the values for `self.light`, as far as the mode dial
+    /// allows. The metering stays with the camera: it chooses the ISO value.
+    fn tune(&mut self) {
+        self.hint = None;
+        self.expected = None;
+        if self.light.light == Light::Camera {
+            return;
+        }
+        let seconds = self.seconds;
+        self.dial = self.read_dial();
+        self.hint = dial_hint(self.dial);
+        if self.dial == Dial::Automatic {
+            return;
+        }
+
+        // M with a fixed ISO value is how flash units are run. Only if the
+        // operator asks for a certain exposure does the booth interfere.
+        if self.light.light == Light::Auto && self.dial == Dial::Manual && !self.iso_is_automatic()
+        {
+            self.hint = Some(
+                "Die Kamera steht auf M mit festem ISO-Wert, wie für Blitzanlagen. Die Fotobox ändert daran nichts. Für die Automatik das Moduswahlrad auf S stellen."
+                    .into(),
+            );
+            return;
+        }
+
+        if matches!(self.dial, Dial::Shutter | Dial::Manual | Dial::Unknown) {
+            self.choose("shutterspeed", |_, all| {
+                nearest_time(all, seconds).map(|(c, _)| c.to_string())
+            });
+            // Even if refused: the photo is what counts, and it is checked.
+            self.expected = Some(seconds);
+        }
+        // With S and P the camera opens the aperture itself, before it touches
+        // the ISO value.
+        if matches!(self.dial, Dial::Aperture | Dial::Manual) {
+            for key in ["f-number", "aperture"] {
+                let set = self.choose(key, |_, all| best_aperture(all).map(String::from));
+                if set != Setting::Missing {
+                    break;
+                }
+            }
+        }
+
+        let stops = f64::from(self.light.brightness) / 3.0;
+        self.choose("exposurecompensation", |_, all| {
+            nearest_bias(all, stops).map(String::from)
+        });
+
+        // Nikon: one of two switches, depending on the model. Canon: an ISO
+        // value called "Auto".
+        let switch = |key| self.choose(key, |_, _| Some("On".into()));
+        let automatic = [switch("isoauto"), switch("autoiso")].contains(&Setting::Done)
+            || self.choose("iso", |_, all| all.iter().find(|c| *c == "Auto").cloned())
+                == Setting::Done;
+        if !automatic && self.hint.is_none() {
+            self.hint = Some(
+                "Die ISO-Automatik lässt sich nicht per USB einschalten. Bitte im Menü der Kamera einschalten (Nikon: Fotoaufnahme → ISO-Empfindlichkeits-Einst. → ISO-Automatik)."
+                    .into(),
+            );
+        }
+
+        let strong = self.light.light == Light::Quiet;
+        self.choose("highisonr", |now, all| {
+            let wanted = noise_reduction(now, strong);
+            all.iter().find(|c| *c == wanted).cloned()
+        });
+    }
+
+    /// Compare a finished photo with what was asked for.
+    fn check_shot(&mut self, jpeg: &[u8]) {
+        self.shot_hint = None;
+        // Nothing was set.
+        if self.light.light == Light::Camera || self.hint.is_some() && self.expected.is_none() {
+            return;
+        }
+        let Some(shot) = exposure::read(jpeg) else {
+            return;
+        };
+        let stops = f64::from(self.light.brightness) / 3.0;
+        if let Some(complaint) = not_taken(&shot, self.expected, stops) {
+            self.misses += 1;
+            // Maybe someone touched the camera: set everything again. Only a
+            // second time is it worth bothering the operator.
+            self.tune();
+            self.shot_hint = (self.misses >= 2).then_some(complaint);
+            return;
+        }
+        self.misses = 0;
+        if self.light.light == Light::Auto && self.expected.is_some() {
+            let next = next_time(&shot, self.seconds);
+            if !same_time(next, self.seconds) {
+                self.seconds = next;
+                self.tune();
+            }
+        }
+        // Nothing left to close: M has no way out when it is too bright.
+        if self.dial == Dial::Manual && shot.iso.is_some_and(|i| i <= 100) {
+            self.shot_hint = Some(
+                "Hier ist es sehr hell, mit M können die Fotos überbelichtet sein. Das Moduswahlrad auf S stellen."
+                    .into(),
+            );
+        }
+    }
+
     /// Mirror down: a Nikon only focuses for a shot outside the live view.
     fn end_live_view(&mut self) {
         if !(self.nikon && self.live) {
@@ -182,11 +366,38 @@ impl CameraBackend for GPhotoCamera {
             port: self.port.clone(),
             backend: "gphoto2",
             problem: None,
+            hint: self.hint.clone().or_else(|| self.shot_hint.clone()),
+        }
+    }
+
+    fn set_light(&mut self, light: LightSettings) {
+        if self.light.light == Light::Camera && light.light == Light::Camera {
+            self.light = light;
+            return;
+        }
+        // Another brightness does not change what is known about the light.
+        if self.light.light != light.light {
+            self.seconds = light.light.seconds().unwrap_or_default();
+        }
+        self.light = light;
+        self.misses = 0;
+        self.shot_hint = None;
+        self.end_live_view();
+        self.tune();
+    }
+
+    fn recheck(&mut self) {
+        if self.light.light == Light::Camera {
+            return;
+        }
+        if self.hint.is_some() || self.read_dial() != self.dial {
+            self.tune();
         }
     }
 
     fn capture(&mut self) -> Result<CaptureResult, CameraError> {
         self.end_live_view();
+        self.recheck();
         let path = match self.release() {
             Ok(p) => p,
             // Too dark or nothing to focus on: rather a photo with the last
@@ -215,6 +426,7 @@ impl CameraBackend for GPhotoCamera {
                     .into(),
             ));
         };
+        self.check_shot(&bytes);
         Ok(CaptureResult {
             jpeg: bytes,
             width,
@@ -313,6 +525,49 @@ fn explain_kind(kind: ErrorKind, words: &str, code: &str) -> CameraError {
     CameraError::Backend(text)
 }
 
+/// What a photo says about settings the camera did not take over.
+fn not_taken(shot: &Exposure, seconds: Option<f64>, stops: f64) -> Option<String> {
+    if let (Some(wanted), Some(got)) = (seconds, shot.seconds) {
+        // With a flash the camera has limits of its own.
+        if !shot.flash && !same_time(got, wanted) {
+            return Some(format!(
+                "Die Kamera übernimmt die Belichtungszeit nicht. Bitte am hinteren Einstellrad 1/{:.0} s einstellen.",
+                1.0 / wanted
+            ));
+        }
+    }
+    // Cameras with half stops are up to a quarter off.
+    if shot.bias.is_some_and(|b| (b - stops).abs() > 0.3) {
+        return Some(format!(
+            "Die Kamera übernimmt die Belichtungskorrektur nicht. Bitte die Taste ± halten und am Einstellrad {} einstellen.",
+            format!("{stops:+.1}").replace('.', ",").replace("+0,0", "0,0")
+        ));
+    }
+    None
+}
+
+/// What to change when the dial leaves the shutter speed to the camera.
+fn dial_hint(dial: Dial) -> Option<String> {
+    let at = match dial {
+        Dial::Shutter | Dial::Manual | Dial::Unknown => return None,
+        Dial::Program => "P",
+        Dial::Aperture => "A",
+        Dial::Automatic => "Automatik",
+    };
+    Some(format!(
+        "Das Moduswahlrad der Kamera steht auf {at}. Bitte auf S stellen, dann kann die Fotobox die Belichtung selbst einstellen."
+    ))
+}
+
+/// The camera's own noise reduction: never less than the operator chose.
+fn noise_reduction(now: &str, strong: bool) -> &str {
+    match now {
+        _ if strong => "High",
+        "Off" | "Low" => "Normal",
+        other => other,
+    }
+}
+
 /// "Nikon DSC D7500" → "Nikon D7500", "… (PTP mode)" → without.
 fn friendly_model(model: &str) -> String {
     model
@@ -380,6 +635,36 @@ mod tests {
             .map(String::from)
             .to_vec();
         assert_eq!(jpeg_choice("RAW", &eos), Some("Large Fine JPEG"));
+    }
+
+    #[test]
+    fn the_photo_tells_what_the_camera_ignored() {
+        // The values of the first noisy photo from a real booth.
+        let mut shot = Exposure {
+            iso: Some(5000),
+            seconds: Some(0.001),
+            aperture: Some(5.0),
+            bias: Some(-1.0),
+            flash: false,
+        };
+        let wanted = Some(1.0 / 50.0);
+        assert!(not_taken(&shot, wanted, 0.0).unwrap().contains("1/50 s"));
+        shot.seconds = wanted;
+        assert!(not_taken(&shot, wanted, 0.0).unwrap().contains(" 0,0 "));
+        assert!(not_taken(&shot, wanted, 2.0 / 3.0)
+            .unwrap()
+            .contains(" +0,7 "));
+        shot.bias = Some(0.5);
+        assert_eq!(not_taken(&shot, wanted, 1.0 / 3.0), None);
+    }
+
+    #[test]
+    fn dial_and_noise_reduction() {
+        assert_eq!(dial_hint(Dial::Shutter), None);
+        assert!(dial_hint(Dial::Automatic).unwrap().contains("Automatik"));
+        assert_eq!(noise_reduction("Off", false), "Normal");
+        assert_eq!(noise_reduction("High", false), "High");
+        assert_eq!(noise_reduction("Normal", true), "High");
     }
 
     #[test]

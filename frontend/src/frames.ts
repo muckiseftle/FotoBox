@@ -1,6 +1,9 @@
 // Photo frames drawn in the browser: a transparent PNG with the title of the
 // event in its colours, laid over every photo by the server. The photo is
 // cropped to the frame's format.
+//
+// Borderless printing swallows about 3 % at every edge, so lines and texts keep
+// a distance of at least 5 %.
 
 import { onColor } from './theme';
 
@@ -45,29 +48,30 @@ export async function drawFrame(canvas: HTMLCanvasElement, f: FrameSpec): Promis
   if (!c) return;
   c.clearRect(0, 0, w, ht);
   c.textBaseline = 'alphabetic';
-  const m = w * 0.045; // margin
+  const m = w * 0.055; // margin
 
   if (f.style === 'band') {
-    const bh = ht * 0.17;
+    const bh = ht * 0.2;
     c.fillStyle = f.background;
     c.fillRect(0, ht - bh, w, bh);
     c.fillStyle = f.primary;
     c.fillRect(0, ht - bh, w, ht * 0.012);
-    const mid = ht - bh / 2 + ht * 0.006;
+    // The middle of what printing leaves of the band.
+    const mid = ht - bh / 2 - ht * 0.012;
     c.fillStyle = onColor(f.background);
     const subW = f.subtitle ? w * 0.3 : 0;
-    const size = fit(c, f.title, 800, DISPLAY, bh * 0.5, w - 2 * m - subW);
+    const size = fit(c, f.title, 800, DISPLAY, bh * 0.42, w - 2 * m - subW);
     c.fillText(f.title, m, mid + size * 0.34);
     if (f.subtitle) {
-      const s = fit(c, f.subtitle, 500, TEXT, bh * 0.28, subW - m / 2);
+      const s = fit(c, f.subtitle, 500, TEXT, bh * 0.24, subW - m / 2);
       c.textAlign = 'right';
       c.fillText(f.subtitle, w - m, mid + s * 0.34);
       c.textAlign = 'left';
     }
   } else if (f.style === 'paper') {
     // White photo paper with a wide lower edge, like an instant photo.
-    const e = w * 0.03;
-    const low = ht * 0.17;
+    const e = w * 0.05;
+    const low = ht * 0.2;
     c.fillStyle = '#ffffff';
     c.fillRect(0, 0, w, e);
     c.fillRect(0, 0, e, ht);
@@ -76,11 +80,11 @@ export async function drawFrame(canvas: HTMLCanvasElement, f: FrameSpec): Promis
     c.fillStyle = '#17131f';
     c.textAlign = 'center';
     const two = !!f.subtitle;
-    const size = fit(c, f.title, 800, DISPLAY, low * (two ? 0.42 : 0.5), w - 4 * m);
-    c.fillText(f.title, w / 2, ht - low * (two ? 0.46 : 0.5) + size * (two ? 0.1 : 0.34));
+    const size = fit(c, f.title, 800, DISPLAY, low * (two ? 0.36 : 0.44), w - 4 * m);
+    c.fillText(f.title, w / 2, ht - low * (two ? 0.58 : 0.55) + size * (two ? 0.1 : 0.34));
     if (two) {
-      fit(c, f.subtitle, 500, TEXT, low * 0.21, w - 4 * m);
-      c.fillText(f.subtitle, w / 2, ht - low * 0.15);
+      fit(c, f.subtitle, 500, TEXT, low * 0.18, w - 4 * m);
+      c.fillText(f.subtitle, w / 2, ht - low * 0.28);
     }
     c.textAlign = 'left';
   } else if (f.style === 'corner') {
@@ -112,7 +116,7 @@ export async function drawFrame(canvas: HTMLCanvasElement, f: FrameSpec): Promis
   } else {
     // A fine line all around, broken by the title at the bottom.
     const l = Math.round(w * 0.005);
-    const i = w * 0.022;
+    const i = w * 0.045;
     const size = fit(c, f.title, 700, DISPLAY, ht * 0.06, w * 0.55);
     const text = f.subtitle ? `${f.title}   ` : f.title;
     c.font = `700 ${size}px ${DISPLAY}`;

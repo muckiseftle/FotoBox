@@ -189,7 +189,7 @@ export function renderDesign(app: HTMLElement): void {
   };
   const logo = image('logo', () => th.logo_url, 'Logo', 'Am besten ein PNG mit durchsichtigem Grund.', false);
   const still = image('kiosk-bg', () => th.kiosk_bg_url, 'Hintergrundbild', 'Steht anstelle des Live-Bilds, wenn es unter „Aufnahme“ nicht immer läuft.', true);
-  const ownFrame = image('frame', () => th.frame_url, 'Eigener Rahmen', 'PNG mit durchsichtiger Mitte, etwa aus Canva. Das Foto wird auf sein Format zugeschnitten.', true);
+  const ownFrame = image('frame', () => th.frame_url, 'Eigener Rahmen', 'PNG mit durchsichtiger Mitte, etwa aus Canva. Das Foto wird auf sein Format zugeschnitten. Texte mit etwas Abstand zum Rand setzen, der randlose Druck schneidet rundum etwa 3 % ab.', true);
 
   // ---- Frame builder ----------------------------------------------------------
   const spec: Omit<FrameSpec, 'primary' | 'background'> = { style: 'band', format: '3:2', title: eventTitle() || name, subtitle: th.subtitle };

@@ -40,7 +40,8 @@ Das Frontend wird nach `crates/snap-web/assets` gebaut und per `rust-embed` eing
   der PWA (`/d`, `/portal`, `/e`) teilen sich Gerüst und Farben aus `pages.rs`.
 - Kamera: `snap-camera/src/finder.rs` entscheidet (USB-Kamera → Webcam → Testbild) und wird vom Kamera-Thread alle 2 s
   gefragt (Anstecken, Abziehen, Störung). USB-Liste aus sysfs: `snap-core/src/usb.rs`. Fehlertexte des Treibers übersetzt
-  `gphoto.rs`. Test ohne Kamera: `docs/kamera-drucker.md`.
+  `gphoto.rs`. Belichtung: `exposure.rs` (Stufen, `next_time()` wählt die Zeit nach dem Licht im letzten Foto), gesetzt in
+  `gphoto.rs::tune()`, nach jedem Foto gegen die EXIF-Werte geprüft (`check_shot`); Oberfläche `views/photo-quality.ts`. Test ohne Kamera: `docs/kamera-drucker.md`.
 - Drucker: Root-Helfer `/usr/lib/snapstation-os/printer-setup` (im `.deb`; udev, Start, Pfad-Unit über
   `SNAP_PRINTER_REQUEST`) richtet USB- und WLAN-Fotodrucker in CUPS ein, Ergebnis in `printer-setup.json`. Ausgaben von
   Systemprogrammen immer mit `LC_ALL=C` lesen: Die Box läuft auf Deutsch, und `lpstat` übersetzt.

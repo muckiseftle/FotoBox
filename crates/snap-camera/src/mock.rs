@@ -28,6 +28,7 @@ impl CameraBackend for MockCamera {
             port: "mock://0".to_string(),
             backend: "mock",
             problem: None,
+            hint: None,
         }
     }
 

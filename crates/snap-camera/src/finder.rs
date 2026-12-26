@@ -38,6 +38,7 @@ impl CameraBackend for NoCamera {
             port: String::new(),
             backend: "none",
             problem: None,
+            hint: None,
         }
     }
 

@@ -10,6 +10,7 @@
 //! is used and notices cameras that come and go.
 
 pub mod actor;
+pub mod exposure;
 mod finder;
 pub mod mjpeg;
 pub mod mock;
@@ -23,6 +24,7 @@ use std::sync::Arc;
 
 use actor::spawn;
 pub use actor::{CameraHandle, PreviewGuard};
+pub use exposure::{Exposure, Light, LightSettings};
 pub use mock::MockCamera;
 pub use webcam::WebcamCamera;
 
@@ -49,13 +51,13 @@ pub const TETHERING: bool = cfg!(target_os = "linux");
 ///
 /// Order: DSLR via gphoto2 (Linux) → webcam (all platforms) → test picture.
 /// Force one with `SNAP_CAMERA=mock|webcam|gphoto`.
-pub fn spawn_auto(preference: Preference) -> CameraHandle {
-    spawn(move || finder::Finder::new(preference))
+pub fn spawn_auto(preference: Preference, light: LightSettings) -> CameraHandle {
+    spawn(light, move || finder::Finder::new(preference))
 }
 
 /// Only the test picture, whatever is connected (for tests).
 pub fn spawn_mock() -> CameraHandle {
-    spawn(finder::Finder::mock)
+    spawn(LightSettings::default(), finder::Finder::mock)
 }
 
 /// Static description of a connected camera.
@@ -67,6 +69,8 @@ pub struct CameraInfo {
     pub backend: &'static str,
     /// Why a connected camera is not in use, in plain words.
     pub problem: Option<String>,
+    /// What the operator should change on the camera for better pictures.
+    pub hint: Option<String>,
 }
 
 /// Coarse camera lifecycle state, broadcast to the UI for honest status.
@@ -115,6 +119,12 @@ pub trait CameraBackend {
 
     /// Grab a single live-view preview frame as JPEG bytes.
     fn preview_frame(&mut self) -> Result<Vec<u8>, CameraError>;
+
+    /// Set shutter speed, aperture and ISO for this kind of light.
+    fn set_light(&mut self, _light: LightSettings) {}
+
+    /// Set everything again if the operator turned the mode dial.
+    fn recheck(&mut self) {}
 
     /// Whether [`preview_frame`](Self::preview_frame) already waits for the
     /// camera's own frame clock (a streaming webcam). The actor then reads

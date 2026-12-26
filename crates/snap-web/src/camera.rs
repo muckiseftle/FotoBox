@@ -8,9 +8,10 @@ use crate::state::AppState;
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::Json;
+use base64::prelude::{Engine, BASE64_STANDARD};
 use serde::Deserialize;
 use serde_json::{json, Value};
-use snap_camera::Preference;
+use snap_camera::{Light, LightSettings, Preference};
 use snap_core::settings::{self, keys};
 use snap_core::Db;
 
@@ -26,6 +27,19 @@ pub async fn preference(db: &Db) -> Preference {
     match get(keys::CAMERA_SOURCE).await.as_deref() {
         Ok("webcam") => Preference::Webcam(webcam),
         _ => Preference::Auto { webcam },
+    }
+}
+
+/// What to set on the camera.
+pub async fn light(db: &Db) -> LightSettings {
+    let get = |key| settings::get_or(db, key, "");
+    LightSettings {
+        light: Light::parse(&get(keys::CAMERA_LIGHT).await.unwrap_or_default()),
+        brightness: get(keys::CAMERA_BRIGHTNESS)
+            .await
+            .ok()
+            .and_then(|b| b.parse().ok())
+            .unwrap_or(0),
     }
 }
 
@@ -48,6 +62,7 @@ pub async fn get_camera(State(st): State<AppState>) -> Result<Json<Value>, ApiEr
         "state": state,
         "camera_index": camera_index,
         "available": available,
+        "shot": st.camera.last_exposure(),
         "tethering": snap_camera::TETHERING,
     })))
 }
@@ -77,6 +92,41 @@ pub async fn set_camera(
     settings::set(&st.db, keys::CAMERA_SOURCE, source).await?;
     settings::set(&st.db, keys::CAMERA_INDEX, &index.to_string()).await?;
     Ok(Json(json!({ "ok": true, "info": info })))
+}
+
+const TEST_SIDE: u32 = 1200;
+/// Small enough to be shown pixel by pixel.
+const TEST_DETAIL: (u32, u32) = (480, 320);
+
+/// Admin: take a photo to judge the picture by. It is shown whole and as a
+/// piece at full size (noise only shows there), and kept nowhere.
+pub async fn test_photo(
+    _admin: AdminAuth,
+    State(st): State<AppState>,
+) -> Result<Json<Value>, ApiError> {
+    let shot = st.camera.capture().await?;
+    let (whole, detail) = tokio::task::spawn_blocking(move || test_pictures(&shot.jpeg))
+        .await
+        .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))??;
+    let url = |jpeg: Vec<u8>| format!("data:image/jpeg;base64,{}", BASE64_STANDARD.encode(jpeg));
+    Ok(Json(json!({
+        "shot": st.camera.last_exposure(),
+        "whole": url(whole),
+        "detail": url(detail),
+    })))
+}
+
+fn test_pictures(jpeg: &[u8]) -> snap_imaging::Result<(Vec<u8>, Vec<u8>)> {
+    let img = snap_imaging::decode_upload(jpeg, u32::MAX)?;
+    let (w, h) = (img.width(), img.height());
+    let (cw, ch) = (w.min(TEST_DETAIL.0), h.min(TEST_DETAIL.1));
+    let detail = img.crop_imm((w - cw) / 2, (h - ch) / 2, cw, ch);
+    let whole = img.thumbnail(TEST_SIDE, TEST_SIDE);
+    Ok((
+        snap_imaging::encode_jpeg(&whole, 88)?,
+        // Hardly compressed: JPEG would swallow part of the noise.
+        snap_imaging::encode_jpeg(&detail, 95)?,
+    ))
 }
 
 /// Admin: search again and return what is used now.

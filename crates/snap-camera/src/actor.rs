@@ -13,7 +13,8 @@
 
 use crate::finder::{Finder, NoCamera};
 use crate::{
-    CameraBackend, CameraError, CameraInfo, CameraState, CaptureResult, Preference, PreviewFrame,
+    exposure, CameraBackend, CameraError, CameraInfo, CameraState, CaptureResult, Exposure,
+    LightSettings, Preference, PreviewFrame,
 };
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -39,6 +40,8 @@ enum Command {
     Capture(oneshot::Sender<Result<CaptureResult, CameraError>>),
     /// Use another camera from now on.
     Prefer(Preference, oneshot::Sender<Result<CameraInfo, CameraError>>),
+    /// Which exposure to set from now on.
+    Light(LightSettings, oneshot::Sender<()>),
     /// Time to look after the camera.
     Check,
     AddViewer,
@@ -53,12 +56,29 @@ pub struct CameraHandle {
     preview_rx: watch::Receiver<PreviewFrame>,
     state_rx: watch::Receiver<CameraState>,
     info_rx: watch::Receiver<CameraInfo>,
+    exposure_rx: watch::Receiver<Option<Exposure>>,
 }
 
 impl CameraHandle {
     /// Current info about the camera this actor owns (a snapshot).
     pub fn info(&self) -> CameraInfo {
         self.info_rx.borrow().clone()
+    }
+
+    /// The values of the last photo this camera took.
+    pub fn last_exposure(&self) -> Option<Exposure> {
+        self.exposure_rx.borrow().clone()
+    }
+
+    /// Set the exposure, now and on every camera to come. Returns once the
+    /// camera has the values.
+    pub async fn set_light(&self, light: LightSettings) -> Result<(), CameraError> {
+        let (tx, rx) = oneshot::channel();
+        self.cmd_tx
+            .send(Command::Light(light, tx))
+            .await
+            .map_err(|_| CameraError::ActorGone)?;
+        rx.await.map_err(|_| CameraError::ActorGone)
     }
 
     /// Trigger the shutter and return the captured JPEG. Any in-progress
@@ -133,7 +153,10 @@ impl Drop for PreviewGuard {
 ///
 /// The finder and its cameras are **constructed on the actor thread**: webcam
 /// SDK handles are not `Send`.
-pub(crate) fn spawn(finder: impl FnOnce() -> Finder + Send + 'static) -> CameraHandle {
+pub(crate) fn spawn(
+    light: LightSettings,
+    finder: impl FnOnce() -> Finder + Send + 'static,
+) -> CameraHandle {
     let (cmd_tx, cmd_rx) = mpsc::channel::<Command>(32);
     let (preview_tx, preview_rx) = watch::channel::<PreviewFrame>(None);
     let (state_tx, state_rx) = watch::channel(CameraState::Idle);
@@ -142,16 +165,21 @@ pub(crate) fn spawn(finder: impl FnOnce() -> Finder + Send + 'static) -> CameraH
         port: String::new(),
         backend: "none",
         problem: None,
+        hint: None,
     });
+
+    let (exposure_tx, exposure_rx) = watch::channel(None);
 
     std::thread::Builder::new()
         .name("camera-actor".to_string())
         .spawn(move || {
             let mut finder = finder();
-            let backend = finder.open();
+            let mut backend = finder.open();
+            backend.set_light(light);
             let mut actor = Actor {
                 finder,
                 backend,
+                light,
                 viewers: 0,
                 failures: 0,
                 lost_at: None,
@@ -159,6 +187,7 @@ pub(crate) fn spawn(finder: impl FnOnce() -> Finder + Send + 'static) -> CameraH
                 preview_tx,
                 state_tx,
                 info_tx,
+                exposure_tx,
             };
             actor.publish();
             actor.run(cmd_rx);
@@ -183,12 +212,14 @@ pub(crate) fn spawn(finder: impl FnOnce() -> Finder + Send + 'static) -> CameraH
         preview_rx,
         state_rx,
         info_rx,
+        exposure_rx,
     }
 }
 
 struct Actor {
     finder: Finder,
     backend: Box<dyn CameraBackend>,
+    light: LightSettings,
     viewers: usize,
     /// Failed frames or shots in a row.
     failures: u32,
@@ -198,6 +229,7 @@ struct Actor {
     preview_tx: watch::Sender<PreviewFrame>,
     state_tx: watch::Sender<CameraState>,
     info_tx: watch::Sender<CameraInfo>,
+    exposure_tx: watch::Sender<Option<Exposure>>,
 }
 
 impl Actor {
@@ -269,7 +301,16 @@ impl Actor {
                 self.set_state(CameraState::Capturing);
                 let result = self.backend.capture();
                 match &result {
-                    Ok(_) => self.failures = 0,
+                    Ok(shot) => {
+                        self.failures = 0;
+                        let values = exposure::read(&shot.jpeg);
+                        if let Some(v) = &values {
+                            tracing::info!("camera: photo with {v:?}");
+                        }
+                        let _ = self.exposure_tx.send(values);
+                        // The photo may have shown that the dial was turned.
+                        self.publish();
+                    }
                     Err(e) => self.failed(e),
                 }
                 let _ = resp.send(result);
@@ -290,6 +331,12 @@ impl Actor {
                     _ => Ok(self.info_tx.borrow().clone()),
                 };
                 let _ = resp.send(result);
+            }
+            Command::Light(light, resp) => {
+                self.light = light;
+                self.backend.set_light(light);
+                self.publish();
+                let _ = resp.send(());
             }
             Command::Check => self.look_after(),
             Command::AddViewer => self.viewers += 1,
@@ -312,6 +359,8 @@ impl Actor {
             || (self.failures >= MAX_FAILURES && self.reopened.elapsed() >= REOPEN_INTERVAL)
         {
             self.reopen();
+        } else if self.viewers == 0 && info.hint.is_some() {
+            self.backend.recheck();
         }
         self.publish();
     }
@@ -326,6 +375,8 @@ impl Actor {
 
     fn replace(&mut self, backend: Box<dyn CameraBackend>) {
         self.backend = backend;
+        self.backend.set_light(self.light);
+        let _ = self.exposure_tx.send(None);
         self.failures = 0;
         self.reopened = Instant::now();
         let info = self.backend.info();
@@ -387,7 +438,7 @@ mod tests {
     /// "Search again" must really search – it used to report the old camera.
     #[tokio::test]
     async fn searching_again_opens_the_camera_afresh() {
-        let camera = spawn(Finder::mock);
+        let camera = spawn(LightSettings::default(), Finder::mock);
         assert_eq!(camera.detect().await.unwrap().backend, "mock");
         let shot = camera.capture().await.unwrap();
         assert_eq!((shot.width, shot.height), (1920, 1280));

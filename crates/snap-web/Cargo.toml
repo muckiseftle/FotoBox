@@ -11,6 +11,7 @@ snap-camera = { workspace = true }
 snap-imaging = { workspace = true }
 snap-print = { workspace = true }
 image = { workspace = true }
+base64 = "0.22"
 
 tokio = { workspace = true }
 axum = { workspace = true }

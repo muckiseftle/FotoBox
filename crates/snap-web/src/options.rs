@@ -80,6 +80,11 @@ const OPTIONS: &[(&str, Kind)] = &[
     // The box itself
     (keys::PRINTER, Text(200)),
     (keys::PRINT_MEDIA, Text(100)),
+    (
+        keys::CAMERA_LIGHT,
+        Choice(&["auto", "camera", "quiet", "motion"]),
+    ),
+    (keys::CAMERA_BRIGHTNESS, Int(0, -3, 6)),
     (keys::KEYBOARD_MODE, Choice(&["auto", "on", "off"])),
     (keys::UI_SCALE, Choice(&["normal", "large", "xlarge"])),
     (keys::POINTER_HIDE_SECONDS, Int(3, 0, 60)),
@@ -191,6 +196,11 @@ pub async fn put_options(
     }
     for (key, value) in changes {
         settings::set(&st.db, key, &value).await?;
+    }
+    if patch.contains_key(keys::CAMERA_LIGHT) || patch.contains_key(keys::CAMERA_BRIGHTNESS) {
+        st.camera
+            .set_light(crate::camera::light(&st.db).await)
+            .await?;
     }
     Ok(Json(Value::Object(all(&st, true).await?)))
 }
