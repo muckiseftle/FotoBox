@@ -101,7 +101,7 @@ function cameraHelp(cam: CameraInfo): HTMLElement {
   const steps = cam.tethering
     ? [
         'Kamera einschalten und mit einem Datenkabel direkt an die Fotobox stecken. Reine Ladekabel gehen nicht.',
-        'Moduswahlrad auf P, S, A oder M stellen, nicht auf Automatik, Effekte oder Video.',
+        'Moduswahlrad auf M (eigene Werte an der Kamera) oder S (die Fotobox stellt ein) drehen, nicht auf Automatik, Effekte oder Video.',
         'WLAN und Bluetooth (bei Nikon: SnapBridge) in der Kamera ausschalten.',
         'Akku laden oder ein Netzteil benutzen. Bei leerem Akku startet das Livebild nicht.',
       ]

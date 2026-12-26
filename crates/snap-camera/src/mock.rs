@@ -31,6 +31,8 @@ impl CameraBackend for MockCamera {
             hint: None,
             battery: None,
             manual_focus: false,
+            manual: false,
+            auto_iso: false,
         }
     }
 

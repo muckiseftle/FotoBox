@@ -18,6 +18,10 @@ export interface CameraModel {
   battery: number | null;
   /** The autofocus is switched off, on the body or the lens. */
   manual_focus: boolean;
+  /** The mode dial stands on M: the booth changes nothing. */
+  manual: boolean;
+  /** On M, but with automatic ISO. */
+  auto_iso: boolean;
 }
 
 export interface Status {
@@ -125,7 +129,6 @@ export interface Options {
   camera_light: LightMode;
   /** Thirds of a stop. */
   camera_brightness: number;
-  camera_aperture: '28' | 'open' | '40';
   /** Brighten photos with dark faces. */
   bright_faces: boolean;
   countdown_seconds: number;
@@ -236,6 +239,7 @@ export interface Exposure {
   /** Exposure compensation in stops. */
   bias: number | null;
   flash: boolean;
+  manual: boolean;
 }
 
 /** What the booth sets on a camera on USB (backend: exposure.rs). */

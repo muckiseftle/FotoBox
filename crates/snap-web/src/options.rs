@@ -88,7 +88,6 @@ const OPTIONS: &[(&str, Kind)] = &[
         Choice(&["auto", "camera", "quiet", "motion"]),
     ),
     (keys::CAMERA_BRIGHTNESS, Int(0, -3, 6)),
-    (keys::CAMERA_APERTURE, Choice(&["28", "open", "40"])),
     (keys::BRIGHT_FACES, Bool(true)),
     (keys::KEYBOARD_MODE, Choice(&["auto", "on", "off"])),
     (keys::UI_SCALE, Choice(&["normal", "large", "xlarge"])),
@@ -202,11 +201,7 @@ pub async fn put_options(
     for (key, value) in changes {
         settings::set(&st.db, key, &value).await?;
     }
-    let camera = [
-        keys::CAMERA_LIGHT,
-        keys::CAMERA_BRIGHTNESS,
-        keys::CAMERA_APERTURE,
-    ];
+    let camera = [keys::CAMERA_LIGHT, keys::CAMERA_BRIGHTNESS];
     if camera.iter().any(|key| patch.contains_key(*key)) {
         st.camera
             .set_light(crate::camera::light(&st.db).await)

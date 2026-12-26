@@ -40,19 +40,21 @@ pub async fn light(db: &Db) -> LightSettings {
             .ok()
             .and_then(|b| b.parse().ok())
             .unwrap_or(0),
-        aperture: match get(keys::CAMERA_APERTURE).await.as_deref() {
-            Ok("open") => 0,
-            Ok("40") => 40,
-            _ => 28,
-        },
     }
 }
 
 /// Whether finished photos are judged, and how much brighter than usual people
 /// want them (in stops). Only for real cameras: a webcam is as bright as the
-/// preview, and the test picture is what it is.
-pub(crate) async fn wants_bright_faces(st: &AppState) -> Result<Option<f32>, ApiError> {
-    if st.camera.info().backend != "gphoto2"
+/// preview, and the test picture is what it is. Photos taken with the mode dial
+/// on M stay as they are: there the operator decides about the brightness.
+pub(crate) async fn wants_bright_faces(
+    st: &AppState,
+    shot: Option<&snap_camera::Exposure>,
+) -> Result<Option<f32>, ApiError> {
+    let info = st.camera.info();
+    if info.backend != "gphoto2"
+        || info.manual
+        || shot.is_some_and(|s| s.manual)
         || !crate::options::flag(st, keys::BRIGHT_FACES).await?
     {
         return Ok(None);
@@ -137,7 +139,7 @@ pub async fn test_photo(
     State(st): State<AppState>,
 ) -> Result<Json<Value>, ApiError> {
     let shot = st.camera.capture().await?;
-    let wish = wants_bright_faces(&st).await?;
+    let wish = wants_bright_faces(&st, shot.exposure.as_ref()).await?;
     let camera = st.camera.clone();
     let (whole, detail, verdict) = tokio::task::spawn_blocking(move || {
         let mut img = snap_imaging::decode_upload(&shot.jpeg, u32::MAX)?.into_rgb8();

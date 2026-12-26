@@ -167,7 +167,7 @@ async fn render_capture(
     } else {
         crate::branding::frame_bytes(st).await?
     };
-    let wish = crate::camera::wants_bright_faces(st).await?;
+    let wish = crate::camera::wants_bright_faces(st, shot.exposure.as_ref()).await?;
     if background.is_none() && look.is_none() && frame.is_none() && wish.is_none() {
         return Ok((shot.jpeg, shot.width, shot.height));
     }

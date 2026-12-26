@@ -201,6 +201,8 @@ pub(crate) fn spawn(
         hint: None,
         battery: None,
         manual_focus: false,
+        manual: false,
+        auto_iso: false,
     });
 
     let (exposure_tx, exposure_rx) = watch::channel(None);

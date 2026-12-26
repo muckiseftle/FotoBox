@@ -1,7 +1,7 @@
 // How the photos of a camera on USB turn out: what the last one was taken
 // with, why it is noisy, and how the booth should set the camera.
 
-import { api, type CameraInfo, type Exposure, type LightMode, type Options, type TestPhoto } from '../api';
+import { api, type CameraInfo, type Exposure, type LightMode, type TestPhoto } from '../api';
 import { choice, optStepper, optToggle, rows, section } from '../form';
 import { options, saveOptions } from '../options';
 import { h, cls, busy, label, statusLine } from '../ui';
@@ -51,7 +51,6 @@ export function photoQuality(): { el: HTMLElement; update: (cam: CameraInfo) => 
   const hint = statusLine('p');
   const pictures = h('div', { class: 'grid gap-3 sm:grid-cols-2 empty:hidden' });
   let brightness: HTMLElement | null = null;
-  let aperture: HTMLElement | null = null;
   let shot: Exposure | null = null;
 
   const mode = () => options()?.camera_light ?? 'auto';
@@ -62,21 +61,7 @@ export function photoQuality(): { el: HTMLElement; update: (cam: CameraInfo) => 
   };
   const paintBrightness = () => {
     brightness?.remove();
-    aperture?.remove();
     if (mode() === 'camera') return;
-    aperture = choice<Options['camera_aperture']>(
-      'Blende',
-      'Je weiter offen, desto mehr Licht, aber desto schmaler der Bereich, der scharf ist.',
-      options()?.camera_aperture ?? '28',
-      [
-        { value: 'open', label: 'Ganz offen', hint: 'Am wenigsten Rauschen. Für einzelne Gäste, die stillhalten.' },
-        { value: '28', label: 'Blende 2,8', hint: 'Empfohlen. Scharf auch, wenn Gäste vor und zurück schwanken.' },
-        { value: '40', label: 'Blende 4', hint: 'Für Gruppen in zwei Reihen. Braucht mehr Licht.' },
-      ],
-      (v) => saveOptions({ camera_aperture: v }),
-      'sm:grid-cols-3',
-    );
-    settings.append(aperture);
     brightness = optStepper(
       'camera_brightness',
       'Helligkeit',
@@ -109,7 +94,7 @@ export function photoQuality(): { el: HTMLElement; update: (cam: CameraInfo) => 
 
   const modes = choice<LightMode>(
     'Belichtung',
-    'Zeit und Blende stehen fest, nur die ISO passt sich an. Am besten steht das Moduswahlrad der Kamera auf M.',
+    'Gilt, wenn das Moduswahlrad auf S steht: Die Fotobox wählt die Zeit, die Kamera Blende und ISO. Auf M bestimmst du alles selbst an der Kamera.',
     mode(),
     [
       { value: 'auto', label: 'Automatisch', hint: 'Empfohlen. 1/200 s, solange das Licht reicht: scharf, auch wenn Gäste sich bewegen.' },
@@ -136,12 +121,21 @@ export function photoQuality(): { el: HTMLElement; update: (cam: CameraInfo) => 
     ),
   );
   paintBrightness();
+  const own = h(
+    'div',
+    { class: 'space-y-2', hidden: true },
+    h('p', { class: 'font-medium' }, 'Die Kamera bestimmt'),
+    h('p', { class: cls.muted + ' text-pretty' }, 'Das Moduswahlrad steht auf M. Es gelten Zeit, Blende und ISO, die du an der Kamera eingestellt hast. Die Fotobox ändert daran nichts und hellt auch die Fotos nicht auf.'),
+  );
+  const autoIso = statusLine('p');
+  own.append(autoIso);
+  const auto = h('div', {}, settings);
 
   const el = section(
     'Bildqualität',
     '',
     h('div', { class: 'space-y-2' }, last, opinion, hint),
-    h('div', { class: 'mt-3 border-y border-slate-700/70 py-3' }, settings),
+    h('div', { class: 'mt-3 border-y border-slate-700/70 py-3' }, own, auto),
     h('div', { class: 'mt-4 space-y-4' }, test, failed, found, pictures),
   );
   el.hidden = true;
@@ -150,6 +144,13 @@ export function photoQuality(): { el: HTMLElement; update: (cam: CameraInfo) => 
     el,
     update: (cam) => {
       el.hidden = cam.info.backend !== 'gphoto2';
+      own.hidden = !cam.info.manual;
+      auto.hidden = cam.info.manual;
+      const iso = cam.info.auto_iso
+        ? 'Die ISO-Automatik der Kamera ist an, sie kann den ISO-Wert also selbst ändern. Für einen festen Wert im Menü der Kamera ausschalten (Nikon: Fotoaufnahme → ISO-Empfindlichkeits-Einst. → ISO-Automatik).'
+        : '';
+      if (autoIso.textContent !== iso) autoIso.show(iso, 'warning');
+      autoIso.hidden = !iso;
       if (JSON.stringify(cam.shot) !== JSON.stringify(shot)) {
         shot = cam.shot;
         paintShot();

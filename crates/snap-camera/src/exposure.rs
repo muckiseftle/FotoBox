@@ -2,9 +2,10 @@
 //! values the booth asks for.
 //!
 //! Noise comes from a high ISO value, and the camera only needs one because
-//! the shutter is open for a short time or the aperture is small. So the booth
-//! sets a calm shutter speed and an open aperture and leaves only the ISO value
-//! to the camera: nothing else changes from photo to photo.
+//! the shutter is open for a short time or the aperture is small. So with the
+//! mode dial on S the booth sets a calm shutter speed. With the dial on M the
+//! camera is in charge: the booth changes nothing, and it never turns the mode
+//! itself, because then it could no longer see where the dial stands.
 
 use serde::Serialize;
 use std::io::Cursor;
@@ -20,6 +21,8 @@ pub struct Exposure {
     /// Exposure compensation in stops.
     pub bias: Option<f64>,
     pub flash: bool,
+    /// Taken with the mode dial on M: the operator's own values.
+    pub manual: bool,
 }
 
 /// Read them from the EXIF block. `None` for pictures without one (webcams).
@@ -40,6 +43,7 @@ pub fn read(jpeg: &[u8]) -> Option<Exposure> {
         aperture: positive(Tag::FNumber),
         bias: number(Tag::ExposureBiasValue).filter(|n| n.is_finite()),
         flash: number(Tag::Flash).is_some_and(|n| n as u32 & 1 == 1),
+        manual: number(Tag::ExposureProgram) == Some(1.0),
     };
     (shot.iso.is_some() || shot.seconds.is_some()).then_some(shot)
 }
@@ -50,9 +54,6 @@ pub struct LightSettings {
     pub light: Light,
     /// Brighter or darker than the camera thinks, in thirds of a stop.
     pub brightness: i32,
-    /// Do not open the aperture further than this f-number, in tenths. 0: open it
-    /// all the way. A fast lens then has only a hand's breadth in focus.
-    pub aperture: u32,
 }
 
 /// How long the shutter may stay open.
@@ -74,8 +75,6 @@ const MEDIUM: f64 = 1.0 / 100.0;
 /// Freezes guests who cannot stand still. Much shorter makes lamps flicker.
 const FAST: f64 = 1.0 / 200.0;
 const VERY_FAST: f64 = 1.0 / 400.0;
-/// Only against too much light.
-pub(crate) const SHORTEST: f64 = 1.0 / 1600.0;
 
 /// The shutter speed for the next photo, judging by the light in the last one:
 /// party guests move, so blur is worse than a little noise. Only when it gets
@@ -95,13 +94,6 @@ pub(crate) fn next_time(last: &Exposure, current: f64, ceiling: Option<u32>) -> 
         };
         ceiling.map_or(limit, |c| limit.min(f64::from(c) * 0.95))
     };
-    // So bright that the ISO value cannot go down any further.
-    if iso <= 100 {
-        return (current / 2.0).max(SHORTEST);
-    }
-    if current < FAST && iso_at(FAST) <= 150.0 {
-        return current;
-    }
     if iso_at(FAST) <= limit(FAST, 3200.0) {
         FAST
     } else if iso_at(MEDIUM) <= limit(MEDIUM, 8000.0) {
@@ -136,20 +128,22 @@ impl Light {
 /// Where the mode dial stands, as far as it matters here.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Dial {
+    /// The camera is in charge, the booth changes nothing.
     Manual,
     Program,
     Aperture,
     Shutter,
     /// Full automatic, scenes, effects: the camera takes no orders.
     Automatic,
-    /// User settings (U1, U2) or a name we do not know.
+    /// A name we do not know.
     Unknown,
 }
 
 impl Dial {
     pub(crate) fn parse(name: &str) -> Self {
         match name {
-            "M" | "Manual" => Self::Manual,
+            // U1 and U2 are the operator's own values, too.
+            "M" | "Manual" | "U1" | "U2" => Self::Manual,
             "P" => Self::Program,
             "A" | "AV" | "Av" => Self::Aperture,
             "S" | "TV" | "Tv" => Self::Shutter,
@@ -188,21 +182,6 @@ pub(crate) fn nearest_time(choices: &[String], wanted: f64) -> Option<(&str, f64
         .iter()
         .filter_map(|c| Some((c.as_str(), parse_seconds(c)?)))
         .min_by(|a, b| off(a.1).total_cmp(&off(b.1)))
-}
-
-/// The widest offered aperture that is not wider than `least` (an f-number).
-pub(crate) fn best_aperture(choices: &[String], least: f64) -> Option<&str> {
-    let value = |c: &str| c.trim_start_matches("f/").parse::<f64>().ok();
-    let all = || {
-        choices
-            .iter()
-            .filter_map(|c| Some((c.as_str(), value(c).filter(|n| *n > 0.0)?)))
-    };
-    all()
-        .filter(|(_, n)| *n >= least - 0.05)
-        .min_by(|a, b| a.1.total_cmp(&b.1))
-        .or_else(|| all().max_by(|a, b| a.1.total_cmp(&b.1)))
-        .map(|(c, _)| c)
 }
 
 /// The offered exposure compensation closest to `stops`.
@@ -283,19 +262,6 @@ mod tests {
     }
 
     #[test]
-    fn aperture_is_open_but_not_too_open() {
-        let fast = list(&["f/1.8", "f/2.8", "f/4", "f/5.6", "f/8"]);
-        assert_eq!(best_aperture(&fast, 0.0), Some("f/1.8"));
-        assert_eq!(best_aperture(&fast, 2.8), Some("f/2.8"));
-        assert_eq!(best_aperture(&fast, 4.0), Some("f/4"));
-        let zoomed_in = list(&["f/5.6", "f/6.3", "f/8"]);
-        assert_eq!(best_aperture(&zoomed_in, 2.8), Some("f/5.6"));
-        assert_eq!(best_aperture(&list(&["2.0", "1.4"]), 2.8), Some("2.0"));
-        // No electronic contact to the lens.
-        assert_eq!(best_aperture(&list(&["f/0"]), 2.8), None);
-    }
-
-    #[test]
     fn brightness_in_the_steps_of_the_camera() {
         let thirds = list(&["-0.333", "0", "0.333", "0.666", "1"]);
         assert_eq!(nearest_bias(&thirds, 2.0 / 3.0), Some("0.666"));
@@ -315,6 +281,7 @@ mod tests {
             aperture: Some(4.0),
             bias: Some(0.0),
             flash: false,
+            manual: false,
         };
         // The noisy photo from a real booth: ISO 5000 at 1/1000 s.
         assert_eq!(next_time(&shot(5000, 0.001), MEDIUM), FAST);
@@ -329,11 +296,8 @@ mod tests {
         assert_eq!(next_time_up_to(1600, &shot(1600, FAST), FAST), MEDIUM);
         assert_eq!(next_time_up_to(1600, &shot(1400, MEDIUM), MEDIUM), MEDIUM);
         assert_eq!(next_time_up_to(1600, &shot(1600, MEDIUM), MEDIUM), SLOW);
-        // Bright sun: shorter, and not back at once.
-        assert_eq!(next_time(&shot(100, FAST), FAST), VERY_FAST);
-        assert_eq!(next_time(&shot(200, VERY_FAST), VERY_FAST), VERY_FAST);
-        assert_eq!(next_time(&shot(800, VERY_FAST), VERY_FAST), FAST);
-        assert_eq!(next_time(&shot(100, SHORTEST), SHORTEST), SHORTEST);
+        // Bright sun: the camera closes the aperture.
+        assert_eq!(next_time(&shot(100, FAST), FAST), FAST);
         // A flash says nothing about the light in the room.
         let flash = Exposure {
             flash: true,
@@ -348,6 +312,7 @@ mod tests {
         assert_eq!(Dial::parse("Manual"), Dial::Manual);
         assert_eq!(Dial::parse("Automatic (No Flash)"), Dial::Automatic);
         assert_eq!(Dial::parse("Night Portrait"), Dial::Automatic);
-        assert_eq!(Dial::parse("U1"), Dial::Unknown);
+        assert_eq!(Dial::parse("U1"), Dial::Manual);
+        assert_eq!(Dial::parse("Movie"), Dial::Unknown);
     }
 }

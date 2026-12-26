@@ -82,6 +82,11 @@ pub struct CameraInfo {
     pub battery: Option<u8>,
     /// The autofocus is switched off, on the body or the lens.
     pub manual_focus: bool,
+    /// The mode dial stands on M: the operator's own values count, nothing is
+    /// changed on the camera or in the photo.
+    pub manual: bool,
+    /// On M, but with automatic ISO.
+    pub auto_iso: bool,
 }
 
 /// Coarse camera lifecycle state, broadcast to the UI for honest status.
@@ -146,7 +151,7 @@ pub trait CameraBackend {
     /// Grab a single live-view preview frame as JPEG bytes.
     fn preview_frame(&mut self) -> Result<Vec<u8>, CameraError>;
 
-    /// Set shutter speed, aperture and ISO for this kind of light.
+    /// Set shutter speed and ISO for this kind of light.
     fn set_light(&mut self, _light: LightSettings) {}
 
     /// A finished photo was too dark (below zero: too bright) by so many stops:

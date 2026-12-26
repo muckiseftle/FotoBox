@@ -13,7 +13,7 @@ Dort steht auch, warum ein angeschlossenes Gerät nicht benutzt wird.
 An der Kamera:
 
 1. Datenkabel verwenden, reine Ladekabel gehen nicht.
-2. Moduswahlrad auf **M**. Dann setzt die Fotobox Blende und Zeit fest und lässt nur die ISO der Kamera. Bei S wandert die Blende von Foto zu Foto; Automatik, Effekte und Video gehen nicht.
+2. Moduswahlrad auf **M** oder **S**, siehe unten. Automatik, Effekte und Video gehen nicht.
 3. WLAN und Bluetooth (SnapBridge) aus.
 4. Voller Akku oder Netzteil: Bei leerem Akku startet das Livebild nicht.
 
@@ -21,6 +21,26 @@ SnapStation stellt die Bildqualität von RAW (NEF) auf JPEG um, denn RAW-Dateien
 Eine JPEG-Einstellung bleibt, wie sie ist. Vor jedem Foto stellt eine Nikon scharf. Findet sie nichts zum
 Scharfstellen, löst sie trotzdem aus. Wer immer am selben Platz fotografiert, stellt einmal scharf und schaltet
 das Objektiv dann auf **M**.
+
+### Wer bestimmt: Kamera oder Fotobox?
+
+| Moduswahlrad | Wer stellt ein |
+|---|---|
+| **M** (auch U1, U2) | **Du an der Kamera.** Die Fotobox ändert weder Zeit, Blende, ISO noch sonst eine Einstellung und hellt das Foto nicht auf. Ausnahme: Steht die Bildqualität auf RAW, stellt sie auf JPEG um. |
+| **S** | Die Fotobox wählt die Zeit, die Kamera Blende und ISO. |
+| P, A | Die Kamera; die Fotobox setzt nur ISO-Automatik und Helligkeit. |
+
+Die Fotobox liest nur, wo das Rad steht, und schaltet den Modus nie selbst um. Auf M meldet sie, wenn die ISO-Automatik
+der Kamera noch an ist: Dann ist der ISO-Wert nicht fest. Eigene Werte als Ausgangspunkt für ein helles Set mit dem
+Nikkor 35 mm: f/1,8, 1/160 s, ISO 400.
+
+**Schärfebereich** mit dem Nikkor DX 35 mm f/1,8, rechnerisch (Bildbreite in Klammern):
+
+| Abstand | f/1,8 | f/2,8 | f/4 |
+|---|---|---|---|
+| 2 m (1,3 m) | 24 cm | 37 cm | 53 cm |
+| 2,5 m (1,7 m) | 37 cm | 58 cm | 84 cm |
+| 3 m (2 m) | 53 cm | 84 cm | 1,2 m |
 
 ### Rauschen, Unschärfe, zu dunkle Fotos
 
@@ -34,18 +54,8 @@ Unter **Kamera & Drucker → Bildqualität** stehen die Werte des letzten Fotos 
 | Viel Bewegung | 1/400 s | Tanzende, Sprünge; braucht viel Licht |
 | Wie an der Kamera | unverändert | Blitzanlagen |
 
-Die Fotobox setzt außerdem die ISO-Automatik, die Belichtungskorrektur (**Helligkeit**) und die Rauschunterdrückung,
-bei A und M auch die **Blende** (Standard 2,8). Steht das Moduswahlrad auf P, A oder Automatik, stellt die Box per USB auf M
-um, wenn die Kamera das erlaubt (D7500: ja, solange der Computer die Kontrolle hat). Sonst sagt die Seite, was zu tun
-ist. Blitzanlagen brauchen „Wie an der Kamera“, denn sonst schaltet die Box die ISO-Automatik ein.
-
-**Blende und Abstand:** Mit dem Nikkor DX 35 mm f/1,8 ist rechnerisch so viel in der Tiefe scharf (Bildbreite in Klammern):
-
-| Abstand | Ganz offen (1,8) | Blende 2,8 | Blende 4 |
-|---|---|---|---|
-| 2 m (1,3 m) | 24 cm | 37 cm | 53 cm |
-| 2,5 m (1,7 m) | 37 cm | 58 cm | 84 cm |
-| 3 m (2 m) | 53 cm | 84 cm | 1,2 m |
+Das gilt für die Stellung S. Dort setzt die Fotobox außerdem die ISO-Automatik, die Belichtungskorrektur (**Helligkeit**)
+und die Rauschunterdrückung; die Blende wählt die Kamera.
 
 **Dunkle Gesichter aufhellen:** Eine Kamera misst die ganze Szene. Vor einem hellen Hintergrund macht sie die Gäste
 deshalb zu dunkel. Die Box sucht im fertigen Foto die Gesichter (ohne Internet, es wird nichts über sie gespeichert),
@@ -65,7 +75,7 @@ Die Kamera gilt als verbunden, bevor die Box etwas an ihr einstellt. Antwortet s
 Treiber ab, verbindet die Box sie neu, lässt die Einstellungen in Ruhe und sagt das auf der Seite. Ein Tipp auf eine
 Stufe oder „Kamera neu suchen“ versucht es wieder.
 
-Was sonst noch Fotos verdirbt, bringt die Box vor dem ersten Foto in Ordnung (nicht bei „Wie an der Kamera“):
+Was sonst noch Fotos verdirbt, bringt die Box vor dem ersten Foto in Ordnung (nicht auf M und nicht bei „Wie an der Kamera“):
 
 | Einstellung an der Kamera | Folge | Die Box stellt |
 |---|---|---|

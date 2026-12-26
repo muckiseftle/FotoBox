@@ -78,8 +78,6 @@ pub mod keys {
     pub const CAMERA_LIGHT: &str = "camera_light";
     /// Brighter or darker photos, in thirds of a stop.
     pub const CAMERA_BRIGHTNESS: &str = "camera_brightness";
-    /// Widest aperture in tenths (28 = f/2.8), or `open`.
-    pub const CAMERA_APERTURE: &str = "camera_aperture";
     /// Brighten photos with dark faces.
     pub const BRIGHT_FACES: &str = "bright_faces";
     /// Live-preview mode: `live` (always), `on_demand` (only after pressing the
