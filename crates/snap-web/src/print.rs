@@ -203,9 +203,33 @@ async fn do_print(st: &AppState, photo: &Photo, wanted: Option<u32>) -> Result<V
         media: (!settings.media.is_empty()).then(|| settings.media.clone()),
         fit: true,
     };
-    let file = st.config.photos_dir.join(&photo.original_path);
+    let original = st.config.photos_dir.join(&photo.original_path);
+    let brighter = crate::options::int(st, keys::PRINT_BRIGHTNESS).await?;
+    let copy = if brighter == 0 {
+        None
+    } else {
+        let to = std::env::temp_dir().join(format!(
+            "snapstation-print-{}.jpg",
+            snap_core::ids::new_ulid()
+        ));
+        match brighter_copy(original.clone(), to.clone(), brighter).await {
+            Ok(()) => Some(to),
+            Err(e) => {
+                tracing::warn!("print: no brighter copy: {e}");
+                None
+            }
+        }
+    };
 
-    match st.printer.submit(&target, &file, &opts).await {
+    let submitted = st
+        .printer
+        .submit(&target, copy.as_ref().unwrap_or(&original), &opts)
+        .await;
+    // The printing system has its own copy by now.
+    if let Some(copy) = copy {
+        let _ = tokio::fs::remove_file(copy).await;
+    }
+    match submitted {
         Ok(job_ref) => {
             let state = st
                 .printer
@@ -223,6 +247,21 @@ async fn do_print(st: &AppState, photo: &Photo, wanted: Option<u32>) -> Result<V
             Err(ApiError::new(StatusCode::SERVICE_UNAVAILABLE, message))
         }
     }
+}
+
+async fn brighter_copy(from: PathBuf, to: PathBuf, thirds: i64) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || {
+        let jpeg = std::fs::read(from).map_err(|e| e.to_string())?;
+        let mut img = snap_imaging::decode(&jpeg)
+            .map_err(|e| e.to_string())?
+            .into_rgb8();
+        snap_imaging::light::brighten(&mut img, 2f32.powf(thirds as f32 / 3.0));
+        let jpeg = snap_imaging::encode_jpeg(&image::DynamicImage::ImageRgb8(img), 95)
+            .map_err(|e| e.to_string())?;
+        std::fs::write(to, jpeg).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// Print automatically after capture when enabled (best-effort).

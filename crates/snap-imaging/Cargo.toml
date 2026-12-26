@@ -9,6 +9,8 @@ rust-version.workspace = true
 snap-core = { workspace = true }
 image = { workspace = true }
 rayon = { workspace = true }
+# Finds faces, to judge the brightness by them. Pure Rust, model in models/.
+rustface = "0.1.7"
 serde = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }

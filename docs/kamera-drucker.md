@@ -13,8 +13,8 @@ Dort steht auch, warum ein angeschlossenes Gerät nicht benutzt wird.
 An der Kamera:
 
 1. Datenkabel verwenden, reine Ladekabel gehen nicht.
-2. Moduswahlrad auf **S**. Dann stellt die Fotobox die Belichtung selbst ein. P, A und M gehen auch, mit
-   Einschränkungen; Automatik, Effekte und Video nicht.
+2. Moduswahlrad auf **M**. Dann öffnet die Fotobox die Blende ganz, setzt eine feste Zeit und lässt nur die ISO der
+   Kamera. Bei S wandert die Blende von Foto zu Foto; Automatik, Effekte und Video gehen nicht.
 3. WLAN und Bluetooth (SnapBridge) aus.
 4. Voller Akku oder Netzteil: Bei leerem Akku startet das Livebild nicht.
 
@@ -36,9 +36,17 @@ Unter **Kamera & Drucker → Bildqualität** stehen die Werte des letzten Fotos 
 | Wie an der Kamera | unverändert | Blitzanlagen |
 
 Die Fotobox setzt außerdem die ISO-Automatik, die Belichtungskorrektur (**Helligkeit**) und die Rauschunterdrückung,
-bei A und M auch die Blende. Steht das Moduswahlrad auf P, A oder Automatik, stellt die Box per USB auf S um, wenn
-die Kamera das erlaubt (D7500: ja, solange der Computer die Kontrolle hat). Sonst sagt die Seite, was zu tun ist.
-Steht die Kamera auf M mit festem ISO-Wert, ändert „Automatisch“ nichts, denn so arbeitet man mit Blitzanlagen.
+bei A und M auch die Blende (ganz offen). Steht das Moduswahlrad auf P, A oder Automatik, stellt die Box per USB auf M
+um, wenn die Kamera das erlaubt (D7500: ja, solange der Computer die Kontrolle hat). Sonst sagt die Seite, was zu tun
+ist. Blitzanlagen brauchen „Wie an der Kamera“, denn sonst schaltet die Box die ISO-Automatik ein.
+
+**Dunkle Gesichter aufhellen:** Eine Kamera misst die ganze Szene. Vor einem hellen Hintergrund macht sie die Gäste
+deshalb zu dunkel. Die Box sucht im fertigen Foto die Gesichter (ohne Internet, es wird nichts über sie gespeichert),
+hellt das Foto passend auf und gibt der Kamera für das nächste die fehlende Helligkeit als Belichtungskorrektur mit. Endet die
+ISO-Automatik zu früh, belichtet sie länger und sagt, wo man die Grenze an der Kamera erhöht. Mit ausgetauschtem
+Hintergrund (Greenscreen) lernt nur die Kamera, das Foto selbst bleibt unverändert.
+
+**Helligkeit der Abzüge** (bei den Druckern) hellt nur den Druck auf, Standard +2 Drittelstufen: Papier leuchtet nicht.
 Nach jedem Foto vergleicht die Box die Werte in der Datei mit den gewünschten und meldet, was die Kamera nicht
 übernimmt. **Probefoto machen** zeigt ein Bild und einen Ausschnitt in voller Größe, ohne es zu speichern.
 

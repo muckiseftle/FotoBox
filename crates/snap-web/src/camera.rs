@@ -43,6 +43,33 @@ pub async fn light(db: &Db) -> LightSettings {
     }
 }
 
+/// Whether finished photos are judged, and how much brighter than usual people
+/// want them (in stops). Only for real cameras: a webcam is as bright as the
+/// preview, and the test picture is what it is.
+pub(crate) async fn wants_bright_faces(st: &AppState) -> Result<Option<f32>, ApiError> {
+    if st.camera.info().backend != "gphoto2"
+        || !crate::options::flag(st, keys::BRIGHT_FACES).await?
+    {
+        return Ok(None);
+    }
+    Ok(Some(light(&st.db).await.brightness as f32 / 3.0))
+}
+
+/// Judge a fresh photo by the faces and tell the camera for the next one.
+pub(crate) fn judge(
+    camera: &snap_camera::CameraHandle,
+    img: &image::RgbImage,
+    shot: Option<&snap_camera::Exposure>,
+    wish: f32,
+) -> snap_imaging::light::Verdict {
+    let verdict = snap_imaging::light::judge(img, wish);
+    tracing::info!("photo: {verdict:?}");
+    if let Some(shot) = shot {
+        camera.learn(shot, f64::from(verdict.stops));
+    }
+    verdict
+}
+
 /// Public: live status and the list of available cameras.
 pub async fn get_camera(State(st): State<AppState>) -> Result<Json<Value>, ApiError> {
     let state = st.camera.subscribe_state().borrow().clone();
@@ -105,19 +132,32 @@ pub async fn test_photo(
     State(st): State<AppState>,
 ) -> Result<Json<Value>, ApiError> {
     let shot = st.camera.capture().await?;
-    let (whole, detail) = tokio::task::spawn_blocking(move || test_pictures(&shot.jpeg))
-        .await
-        .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))??;
+    let wish = wants_bright_faces(&st).await?;
+    let camera = st.camera.clone();
+    let (whole, detail, verdict) = tokio::task::spawn_blocking(move || {
+        let mut img = snap_imaging::decode_upload(&shot.jpeg, u32::MAX)?.into_rgb8();
+        let verdict = wish.map(|w| judge(&camera, &img, shot.exposure.as_ref(), w));
+        if let Some(v) = verdict {
+            snap_imaging::light::brighten(&mut img, v.gain);
+        }
+        let (whole, detail) = test_pictures(img)?;
+        Ok::<_, snap_imaging::ImagingError>((whole, detail, verdict))
+    })
+    .await
+    .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))??;
     let url = |jpeg: Vec<u8>| format!("data:image/jpeg;base64,{}", BASE64_STANDARD.encode(jpeg));
     Ok(Json(json!({
         "shot": st.camera.last_exposure(),
+        "faces": verdict.map(|v| v.faces),
+        // By so many stops the photo was made brighter.
+        "brighter": verdict.map_or(0.0, |v| if v.gain > 1.0 { v.stops } else { 0.0 }),
         "whole": url(whole),
         "detail": url(detail),
     })))
 }
 
-fn test_pictures(jpeg: &[u8]) -> snap_imaging::Result<(Vec<u8>, Vec<u8>)> {
-    let img = snap_imaging::decode_upload(jpeg, u32::MAX)?;
+fn test_pictures(img: image::RgbImage) -> snap_imaging::Result<(Vec<u8>, Vec<u8>)> {
+    let img = image::DynamicImage::ImageRgb8(img);
     let (w, h) = (img.width(), img.height());
     let (cw, ch) = (w.min(TEST_DETAIL.0), h.min(TEST_DETAIL.1));
     let detail = img.crop_imm((w - cw) / 2, (h - ch) / 2, cw, ch);

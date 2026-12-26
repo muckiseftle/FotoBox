@@ -43,6 +43,7 @@ impl CameraBackend for MockCamera {
             jpeg,
             width: w,
             height: h,
+            exposure: None,
         })
     }
 

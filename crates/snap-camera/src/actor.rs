@@ -57,6 +57,8 @@ enum Command {
     Prefer(Preference, oneshot::Sender<Result<CameraInfo, CameraError>>),
     /// Which exposure to set from now on.
     Light(LightSettings, oneshot::Sender<()>),
+    /// How a photo with these values turned out.
+    Learn(Exposure, f64),
     /// Time to look after the camera.
     Check,
     /// Somebody wants to see the live view: no need to wait for the next check.
@@ -84,6 +86,12 @@ impl CameraHandle {
     /// The values of the last photo this camera took.
     pub fn last_exposure(&self) -> Option<Exposure> {
         self.exposure_rx.borrow().clone()
+    }
+
+    /// Tell the camera that a photo was too dark by so many stops (below zero:
+    /// too bright). It counts from the next photo on.
+    pub fn learn(&self, shot: &Exposure, stops: f64) {
+        let _ = self.cmd_tx.try_send(Command::Learn(shot.clone(), stops));
     }
 
     /// Set the exposure, now and on every camera to come. Returns once the
@@ -375,8 +383,8 @@ impl Actor {
             Command::Capture(resp) if resp.is_closed() => {}
             Command::Capture(resp) => {
                 self.set_state(CameraState::Capturing);
-                let result = self.backend.capture();
-                match &result {
+                let mut result = self.backend.capture();
+                match &mut result {
                     Ok(shot) => {
                         self.failures = 0;
                         self.silences = 0;
@@ -384,6 +392,7 @@ impl Actor {
                         if let Some(v) = &values {
                             tracing::info!("camera: photo with {v:?}");
                         }
+                        shot.exposure.clone_from(&values);
                         let _ = self.exposure_tx.send(values);
                         // The photo may have shown that the dial was turned.
                         self.publish();
@@ -416,6 +425,10 @@ impl Actor {
                 self.apply_light();
                 self.publish();
                 let _ = resp.send(());
+            }
+            Command::Learn(shot, stops) => {
+                self.backend.learn(&shot, stops);
+                self.publish();
             }
             Command::Check => self.look_after(),
             Command::Wake => {}

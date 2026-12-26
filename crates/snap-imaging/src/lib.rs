@@ -6,6 +6,7 @@
 //! (64-bit only) and is added in Phase 4.
 
 pub mod chroma;
+pub mod light;
 pub use chroma::{analyze, composite, matte, Calibration, ChromaKey};
 
 use image::{DynamicImage, ImageEncoder};

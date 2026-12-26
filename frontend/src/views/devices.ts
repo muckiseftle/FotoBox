@@ -1,5 +1,5 @@
 import { api, type CameraInfo, type PrinterInfo, type PrinterList } from '../api';
-import { field, section } from '../form';
+import { field, optStepper, section } from '../form';
 import { every } from '../lifecycle';
 import { options, saveOptions } from '../options';
 import { photoQuality } from './photo-quality';
@@ -286,6 +286,13 @@ function drawPrinters(box: HTMLElement, data: PrinterList | null, failed: string
       ),
       problem,
       field('Diesen Drucker benutzen', sel),
+      optStepper(
+        'print_brightness',
+        'Helligkeit der Abzüge',
+        'Papier leuchtet nicht wie ein Bildschirm: Dasselbe Foto wirkt gedruckt dunkler. Ändert nur den Druck.',
+        [-3, -2, -1, 0, 1, 2, 3, 4, 5, 6],
+        (n) => (n === 0 ? 'wie das Foto' : n > 0 ? `+${n}` : `−${-n}`),
+      ),
       field('Papierformat', media, 'Leer lassen: Fotodrucker werden passend zum Papier und randlos eingerichtet.'),
       again,
     ),

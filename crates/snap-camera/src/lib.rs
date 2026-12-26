@@ -101,6 +101,8 @@ pub struct CaptureResult {
     pub jpeg: Vec<u8>,
     pub width: u32,
     pub height: u32,
+    /// What the camera wrote into the file.
+    pub exposure: Option<Exposure>,
 }
 
 /// When a camera stopped answering.
@@ -146,6 +148,10 @@ pub trait CameraBackend {
 
     /// Set shutter speed, aperture and ISO for this kind of light.
     fn set_light(&mut self, _light: LightSettings) {}
+
+    /// A finished photo was too dark (below zero: too bright) by so many stops:
+    /// do better next time.
+    fn learn(&mut self, _shot: &Exposure, _stops: f64) {}
 
     /// Set everything again if the operator turned the mode dial.
     fn recheck(&mut self) {}

@@ -222,7 +222,8 @@ Eine neue Version entsteht, sobald auf `main` eine höhere Versionsnummer steht 
 
 ## Lizenz
 
-Wahlweise [MIT](LICENSE-MIT) oder [Apache-2.0](LICENSE-APACHE). Das optionale AirDrop-Paket in
+Wahlweise [MIT](LICENSE-MIT) oder [Apache-2.0](LICENSE-APACHE). Das Modell der Gesichtserkennung
+([SeetaFace](crates/snap-imaging/models/LICENSE-SeetaFace)) steht unter BSD-2-Clause. Das optionale AirDrop-Paket in
 [`third_party/`](third_party/README.md) enthält eigenständige Programme unter GPL-2.0 und GPL-3.0. Sie laufen
 getrennt und sind nicht Teil von SnapStation.
 

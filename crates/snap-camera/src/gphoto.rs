@@ -9,7 +9,7 @@
 use crate::caution;
 use crate::exposure::{
     self, best_aperture, nearest_bias, nearest_time, next_time, same_time, Dial, Exposure, Light,
-    LightSettings,
+    LightSettings, SHORTEST,
 };
 use crate::{CameraBackend, CameraError, CameraInfo, CaptureResult, Silence};
 use gphoto2::error::ErrorKind;
@@ -43,7 +43,7 @@ pub struct GPhotoCamera {
     shot_hint: Option<String>,
     /// Photos in a row with another shutter speed than asked for.
     misses: u32,
-    /// The booth chose S itself, whatever the dial says.
+    /// The booth chose M itself, whatever the dial says.
     chose_mode: bool,
     /// Control over the mode dial was asked for once already.
     asked_control: bool,
@@ -51,6 +51,15 @@ pub struct GPhotoCamera {
     manual_focus: bool,
     /// The release mode dial stands on something that waits.
     release_hint: Option<String>,
+    /// How many stops brighter than the camera thinks the guests need it.
+    /// Learned from finished photos; the operator's wish comes on top.
+    learned: f64,
+    /// The last photo that was too dark.
+    dark: Option<Exposure>,
+    /// Another shutter speed is due before the next photo.
+    outdated: bool,
+    /// The camera goes no further than this ISO value.
+    ceiling: Option<u32>,
     /// It stopped answering while settings were read or written.
     lost: Cell<Option<Silence>>,
 }
@@ -175,6 +184,10 @@ impl GPhotoCamera {
             battery: None,
             manual_focus: false,
             release_hint: None,
+            learned: 0.0,
+            dark: None,
+            outdated: false,
+            ceiling: None,
             lost: Cell::new(None),
         };
         cam.prepare();
@@ -280,12 +293,6 @@ impl GPhotoCamera {
         }
     }
 
-    fn iso_is_automatic(&self) -> bool {
-        [("isoauto", "On"), ("autoiso", "On"), ("iso", "Auto")]
-            .into_iter()
-            .any(|(key, on)| self.setting(key).is_some_and(|(_, now)| now == on))
-    }
-
     fn read_dial(&self) -> Dial {
         ["expprogram", "autoexposuremodedial", "autoexposuremode"]
             .into_iter()
@@ -310,17 +317,6 @@ impl GPhotoCamera {
         self.choose_mode();
         self.hint = dial_hint(self.dial);
         if self.dial == Dial::Automatic {
-            return;
-        }
-
-        // M with a fixed ISO value is how flash units are run. Only if the
-        // operator asks for a certain exposure does the booth interfere.
-        if self.light.light == Light::Auto && self.dial == Dial::Manual && !self.iso_is_automatic()
-        {
-            self.hint = Some(
-                "Die Kamera steht auf M mit festem ISO-Wert, wie für Blitzanlagen. Die Fotobox ändert daran nichts. Für die Automatik das Moduswahlrad auf S stellen."
-                    .into(),
-            );
             return;
         }
 
@@ -349,10 +345,7 @@ impl GPhotoCamera {
             }
         }
 
-        let stops = f64::from(self.light.brightness) / 3.0;
-        self.choose("exposurecompensation", |_, all| {
-            nearest_bias(all, stops).map(String::from)
-        });
+        self.set_bias();
 
         // Nikon: one of two switches, depending on the model. Canon: an ISO
         // value called "Auto".
@@ -374,11 +367,25 @@ impl GPhotoCamera {
         });
     }
 
-    /// Take S, wherever the mode dial stands. A Nikon allows that during the
-    /// live view and while the computer has control (measured on a D7500:
-    /// github.com/deniswsrosa/nikon-remote, docs/d7500-ptp-notes.md).
+    /// The exposure compensation to set, in stops.
+    fn bias(&self) -> f64 {
+        let thirds = f64::from(self.light.brightness) + self.learned * 3.0;
+        thirds.round() / 3.0
+    }
+
+    fn set_bias(&self) {
+        let stops = self.bias();
+        self.choose("exposurecompensation", |_, all| {
+            nearest_bias(all, stops).map(String::from)
+        });
+    }
+
+    /// Take M, wherever the mode dial stands: with S the camera moves the aperture
+    /// from photo to photo. If it refuses, S is good enough. A Nikon allows the
+    /// change during the live view and while the computer has control (measured on
+    /// a D7500: github.com/deniswsrosa/nikon-remote, docs/d7500-ptp-notes.md).
     fn choose_mode(&mut self) {
-        if !matches!(self.dial, Dial::Program | Dial::Aperture | Dial::Automatic) {
+        if matches!(self.dial, Dial::Manual | Dial::Unknown) {
             return;
         }
         let locked = |cam: &Self| {
@@ -386,17 +393,19 @@ impl GPhotoCamera {
                 .map_or(true, |(w, _)| w.readonly())
         };
         if locked(self) {
-            if !self.nikon || self.asked_control || !self.take_control(true) {
+            // S works, too: not worth taking the camera out of the hands of people.
+            let good_enough = self.dial == Dial::Shutter;
+            if good_enough || !self.nikon || self.asked_control || !self.take_control(true) {
                 return;
             }
             self.asked_control = true;
             // The driver remembers for two seconds what may be changed.
             std::thread::sleep(Duration::from_secs(3));
         }
-        let s = |_: &str, all: &[String]| all.iter().find(|c| *c == "S").cloned();
-        if self.choose("expprogram", s) == Setting::Done {
+        let m = |_: &str, all: &[String]| all.iter().find(|c| *c == "M").cloned();
+        if self.choose("expprogram", m) == Setting::Done {
             self.dial = self.read_dial();
-            self.chose_mode = self.dial == Dial::Shutter;
+            self.chose_mode = self.dial == Dial::Manual;
         }
     }
 
@@ -444,8 +453,7 @@ impl GPhotoCamera {
         let Some(shot) = exposure::read(jpeg) else {
             return;
         };
-        let stops = f64::from(self.light.brightness) / 3.0;
-        if let Some(complaint) = not_taken(&shot, self.expected, stops) {
+        if let Some(complaint) = not_taken(&shot, self.expected, self.bias()) {
             self.misses += 1;
             // Maybe someone touched the camera: set everything again. Only a
             // second time is it worth bothering the operator.
@@ -455,18 +463,16 @@ impl GPhotoCamera {
         }
         self.misses = 0;
         if self.light.light == Light::Auto && self.expected.is_some() {
-            let next = next_time(&shot, self.seconds);
+            let next = next_time(&shot, self.seconds, self.ceiling);
             if !same_time(next, self.seconds) {
                 self.seconds = next;
                 self.tune();
             }
         }
-        // Nothing left to close: M has no way out when it is too bright.
-        if self.dial == Dial::Manual && shot.iso.is_some_and(|i| i <= 100) {
-            self.shot_hint = Some(
-                "Hier ist es sehr hell, mit M können die Fotos überbelichtet sein. Das Moduswahlrad auf S stellen."
-                    .into(),
-            );
+        self.shot_hint = self.ceiling.map(ceiling_hint);
+        let shortest = self.light.light != Light::Auto || self.seconds <= SHORTEST;
+        if self.dial == Dial::Manual && shortest && shot.iso.is_some_and(|i| i <= 100) {
+            self.shot_hint = Some("Hier ist es sehr hell, die Fotos können überbelichtet sein. Bitte weniger Licht auf die Gäste richten.".into());
         }
     }
 
@@ -535,11 +541,42 @@ impl CameraBackend for GPhotoCamera {
         self.lost.get()
     }
 
+    fn learn(&mut self, shot: &Exposure, stops: f64) {
+        // Nothing was set, or a flash made the light.
+        if self.light.light == Light::Camera || self.expected.is_none() || shot.flash {
+            return;
+        }
+        let wish = f64::from(self.light.brightness) / 3.0;
+        let had = shot.bias.unwrap_or_else(|| self.bias());
+        // Not all at once: the next guests may look different.
+        let learned = (had - wish + LEARN * stops).clamp(LEARN_LEAST, LEARN_MOST);
+        if (learned - self.learned).abs() > 0.15 {
+            tracing::info!("camera: photo off by {stops:+.1} stops, from now on {learned:+.1}");
+            self.learned = learned;
+        }
+
+        if self.ceiling.zip(shot.iso).is_some_and(|(c, iso)| iso > c) {
+            self.ceiling = None;
+        }
+        // More was asked for, nothing came: the ISO value is at its end.
+        if let Some(iso) = same_light(self.dark.as_ref(), shot).filter(|_| stops > DARK) {
+            tracing::warn!("camera: ISO ends at {iso}");
+            self.ceiling = Some(iso);
+            self.shot_hint = Some(ceiling_hint(iso));
+            if self.light.light == Light::Auto {
+                self.seconds = next_time(shot, self.seconds, self.ceiling);
+                self.outdated = true;
+            }
+        }
+        self.dark = (stops > DARK).then(|| shot.clone());
+    }
+
     fn recheck(&mut self) {
         if self.light.light == Light::Camera {
             return;
         }
-        if self.hint.is_some() || self.read_dial() != self.dial {
+        if self.outdated || self.hint.is_some() || self.read_dial() != self.dial {
+            self.outdated = false;
             self.tune();
         }
     }
@@ -560,6 +597,9 @@ impl CameraBackend for GPhotoCamera {
     fn capture(&mut self) -> Result<CaptureResult, CameraError> {
         self.end_live_view();
         self.recheck();
+        if self.expected.is_some() {
+            self.set_bias();
+        }
         let path = match self.release() {
             Ok(p) => p,
             // Too dark or nothing to focus on: rather a photo with the last
@@ -598,6 +638,7 @@ impl CameraBackend for GPhotoCamera {
             jpeg: bytes,
             width,
             height,
+            exposure: None,
         })
     }
 
@@ -760,6 +801,28 @@ fn explain_kind(kind: ErrorKind, words: &str, code: &str) -> CameraError {
     CameraError::Backend(text)
 }
 
+/// How much of what a photo lacked is asked for the next time.
+const LEARN: f64 = 0.7;
+const LEARN_LEAST: f64 = -1.0;
+const LEARN_MOST: f64 = 2.0;
+/// A photo is too dark from here on, in stops.
+const DARK: f64 = 0.4;
+
+/// The ISO value at which the camera gave up: it was told to take a brighter
+/// photo than `before` and took the same one.
+fn same_light(before: Option<&Exposure>, now: &Exposure) -> Option<u32> {
+    let before = before?;
+    let more = now.bias? - before.bias? > 0.3;
+    let same = before.iso? == now.iso? && same_time(before.seconds?, now.seconds?);
+    (more && same).then_some(now.iso?)
+}
+
+fn ceiling_hint(iso: u32) -> String {
+    format!(
+        "Die ISO-Automatik der Kamera endet bei ISO {iso}, deshalb werden die Fotos zu dunkel. Im Menü der Kamera erhöhen (Nikon: Fotoaufnahme → ISO-Empfindlichkeits-Einst. → Maximale Empfindlichkeit auf 12800)."
+    )
+}
+
 /// What a photo says about settings the camera did not take over.
 fn not_taken(shot: &Exposure, seconds: Option<f64>, stops: f64) -> Option<String> {
     if let (Some(wanted), Some(got)) = (seconds, shot.seconds) {
@@ -790,7 +853,7 @@ fn dial_hint(dial: Dial) -> Option<String> {
         Dial::Automatic => "Automatik",
     };
     Some(format!(
-        "Das Moduswahlrad der Kamera steht auf {at}. Bitte auf S stellen, dann kann die Fotobox die Belichtung selbst einstellen."
+        "Das Moduswahlrad der Kamera steht auf {at}. Bitte auf M stellen, dann kann die Fotobox die Belichtung selbst einstellen."
     ))
 }
 

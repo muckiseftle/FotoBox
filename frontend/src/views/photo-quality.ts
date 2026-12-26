@@ -2,7 +2,7 @@
 // with, why it is noisy, and how the booth should set the camera.
 
 import { api, type CameraInfo, type Exposure, type LightMode, type TestPhoto } from '../api';
-import { choice, optStepper, rows, section } from '../form';
+import { choice, optStepper, optToggle, rows, section } from '../form';
 import { options, saveOptions } from '../options';
 import { h, cls, busy, label, statusLine } from '../ui';
 
@@ -25,10 +25,10 @@ function values(e: Exposure): string {
     .join(' · ');
 }
 
-/** The ISO value the same picture would need with 1/100 s and f/4. */
+/** The ISO value the same picture would need with 1/100 s. */
 function calmIso(e: Exposure): number | null {
-  if (!e.iso || !e.seconds || !e.aperture || e.flash) return null;
-  return Math.max(100, e.iso * (e.seconds / (1 / 100)) * (4 / e.aperture) ** 2);
+  if (!e.iso || !e.seconds || e.flash) return null;
+  return Math.max(100, e.iso * (e.seconds / (1 / 100)));
 }
 
 function verdict(e: Exposure): { text: string; tone: 'success' | 'warning' } {
@@ -73,6 +73,7 @@ export function photoQuality(): { el: HTMLElement; update: (cam: CameraInfo) => 
   };
 
   const test = h('button', { type: 'button', class: cls.ghost }, ...label('Probefoto machen', 'camera')) as HTMLButtonElement;
+  const found = h('p', { class: cls.muted + ' empty:hidden', role: 'status' });
   const failed = statusLine('p');
   failed.hidden = true;
   test.addEventListener('click', () =>
@@ -83,6 +84,7 @@ export function photoQuality(): { el: HTMLElement; update: (cam: CameraInfo) => 
         shot = photo.shot;
         paintShot();
         pictures.replaceChildren(...figures(photo));
+        found.textContent = finding(photo);
       } catch (e) {
         failed.hidden = false;
         failed.show(e instanceof Error ? e.message : 'Kein Foto', 'error');
@@ -92,13 +94,13 @@ export function photoQuality(): { el: HTMLElement; update: (cam: CameraInfo) => 
 
   const modes = choice<LightMode>(
     'Belichtung',
-    'Die Fotobox stellt Zeit, Blende, ISO, Belichtungskorrektur und Rauschunterdrückung ein. Am besten steht das Moduswahlrad der Kamera auf S.',
+    'Blende ganz offen, feste Zeit, die ISO passt sich an. Am besten steht das Moduswahlrad der Kamera auf M.',
     mode(),
     [
       { value: 'auto', label: 'Automatisch', hint: 'Empfohlen. 1/200 s, solange das Licht reicht: scharf, auch wenn Gäste sich bewegen.' },
       { value: 'quiet', label: 'Wenig Rauschen', hint: 'Immer 1/50 s. Für dunkle Räume, Gäste müssen stillhalten.' },
       { value: 'motion', label: 'Viel Bewegung', hint: 'Immer 1/400 s. Für Tanzende und Sprünge, braucht viel Licht.' },
-      { value: 'camera', label: 'Wie an der Kamera', hint: 'Die Fotobox ändert nichts. Richtig bei Blitzanlagen.' },
+      { value: 'camera', label: 'Wie an der Kamera', hint: 'Die Fotobox stellt an der Kamera nichts ein. Richtig bei Blitzanlagen.' },
     ],
     async (v) => {
       const ok = await saveOptions({ camera_light: v });
@@ -110,7 +112,14 @@ export function photoQuality(): { el: HTMLElement; update: (cam: CameraInfo) => 
     },
     'sm:grid-cols-2 xl:grid-cols-4',
   );
-  const settings = rows(modes);
+  const settings = rows(
+    modes,
+    optToggle(
+      'bright_faces',
+      'Dunkle Gesichter aufhellen',
+      'Sucht die Gesichter im fertigen Foto, hellt es passend auf und merkt sich das für das nächste. Alles bleibt auf der Box.',
+    ),
+  );
   paintBrightness();
 
   const el = section(
@@ -118,7 +127,7 @@ export function photoQuality(): { el: HTMLElement; update: (cam: CameraInfo) => 
     '',
     h('div', { class: 'space-y-2' }, last, opinion, hint),
     h('div', { class: 'mt-3 border-y border-slate-700/70 py-3' }, settings),
-    h('div', { class: 'mt-4 space-y-4' }, test, failed, pictures),
+    h('div', { class: 'mt-4 space-y-4' }, test, failed, found, pictures),
   );
   el.hidden = true;
 
@@ -135,6 +144,13 @@ export function photoQuality(): { el: HTMLElement; update: (cam: CameraInfo) => 
       hint.hidden = !text;
     },
   };
+}
+
+function finding(photo: TestPhoto): string {
+  if (photo.faces === null) return '';
+  const who = photo.faces === 0 ? 'Kein Gesicht gefunden' : photo.faces === 1 ? '1 Gesicht gefunden' : `${photo.faces} Gesichter gefunden`;
+  const what = photo.brighter > 0 ? `Foto um ${number(photo.brighter)} Stufen aufgehellt` : 'die Helligkeit passt';
+  return `${who}, ${what}.`;
 }
 
 function figures(photo: TestPhoto): HTMLElement[] {

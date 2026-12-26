@@ -125,6 +125,8 @@ export interface Options {
   camera_light: LightMode;
   /** Thirds of a stop. */
   camera_brightness: number;
+  /** Brighten photos with dark faces. */
+  bright_faces: boolean;
   countdown_seconds: number;
   countdown_sound: boolean;
   shutter_sound: boolean;
@@ -166,6 +168,8 @@ export interface Options {
   /** Only for a logged-in admin. */
   printer?: string;
   print_media?: string;
+  /** Thirds of a stop, on paper only. */
+  print_brightness: number;
   keyboard_mode: 'auto' | 'on' | 'off';
   ui_scale: 'normal' | 'large' | 'xlarge';
   pointer_hide_seconds: number;
@@ -232,6 +236,10 @@ export type LightMode = 'auto' | 'camera' | 'quiet' | 'motion';
 /** A photo to judge the picture by; both images are data URLs. */
 export interface TestPhoto {
   shot: Exposure | null;
+  /** How many faces were found; null when nobody looked. */
+  faces: number | null;
+  /** The photo was made brighter afterwards, by so many stops. */
+  brighter: number;
   whole: string;
   detail: string;
 }

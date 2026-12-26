@@ -136,6 +136,7 @@ impl CameraBackend for WebcamCamera {
             jpeg: encode(&img, 90)?,
             width,
             height,
+            exposure: None,
         })
     }
 

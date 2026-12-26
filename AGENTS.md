@@ -40,7 +40,8 @@ Das Frontend wird nach `crates/snap-web/assets` gebaut und per `rust-embed` eing
   der PWA (`/d`, `/portal`, `/e`) teilen sich Gerüst und Farben aus `pages.rs`.
 - Kamera: `snap-camera/src/finder.rs` entscheidet (USB-Kamera → Webcam → Testbild) und wird vom Kamera-Thread alle 2 s
   gefragt (Anstecken, Abziehen, Störung). USB-Liste aus sysfs: `snap-core/src/usb.rs`. Fehlertexte des Treibers übersetzt
-  `gphoto.rs`. Belichtung: `exposure.rs` (Stufen, `next_time()` wählt die Zeit nach dem Licht im letzten Foto), gesetzt in
+  `gphoto.rs`. Belichtung: M, Blende offen, nur die ISO regelt. `snap-imaging/src/light.rs` misst die Gesichter im fertigen
+  Foto (rustface, Modell in `models/`), hellt auf und meldet über `CameraHandle::learn()` die Korrektur fürs nächste. `exposure.rs` (Stufen, `next_time()` wählt die Zeit nach dem Licht im letzten Foto), gesetzt in
   `gphoto.rs::tune()`, nach jedem Foto gegen die EXIF-Werte geprüft (`check_shot`); Oberfläche `views/photo-quality.ts`.
   Einstellen darf nie die Verbindung kosten: Werte nur über `setting()` lesen (NULL-sicher), `caution.rs` merkt sich Abstürze,
   `lost_contact()` → `hands_off` in `actor.rs`; der Treiber lässt sich nicht unterbrechen (`PATIENCE`, `STUCK`). Eigenheiten der

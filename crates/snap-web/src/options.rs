@@ -80,11 +80,14 @@ const OPTIONS: &[(&str, Kind)] = &[
     // The box itself
     (keys::PRINTER, Text(200)),
     (keys::PRINT_MEDIA, Text(100)),
+    // Paper does not glow: the same picture looks darker than on a screen.
+    (keys::PRINT_BRIGHTNESS, Int(2, -3, 6)),
     (
         keys::CAMERA_LIGHT,
         Choice(&["auto", "camera", "quiet", "motion"]),
     ),
     (keys::CAMERA_BRIGHTNESS, Int(0, -3, 6)),
+    (keys::BRIGHT_FACES, Bool(true)),
     (keys::KEYBOARD_MODE, Choice(&["auto", "on", "off"])),
     (keys::UI_SCALE, Choice(&["normal", "large", "xlarge"])),
     (keys::POINTER_HIDE_SECONDS, Int(3, 0, 60)),

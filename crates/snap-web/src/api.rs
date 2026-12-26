@@ -167,12 +167,24 @@ async fn render_capture(
     } else {
         crate::branding::frame_bytes(st).await?
     };
-    if background.is_none() && look.is_none() && frame.is_none() {
+    let wish = crate::camera::wants_bright_faces(st).await?;
+    if background.is_none() && look.is_none() && frame.is_none() && wish.is_none() {
         return Ok((shot.jpeg, shot.width, shot.height));
     }
+    let camera = st.camera.clone();
     let out = tokio::task::spawn_blocking(
         move || -> Result<(Vec<u8>, u32, u32), snap_imaging::ImagingError> {
-            let mut img = snap_imaging::decode(&shot.jpeg)?.to_rgb8();
+            let mut img = snap_imaging::decode(&shot.jpeg)?.into_rgb8();
+            if let Some(wish) = wish {
+                let v = crate::camera::judge(&camera, &img, shot.exposure.as_ref(), wish);
+                // The background picture is bright enough, and the key was
+                // calibrated on the colours of the camera.
+                if background.is_none() && v.gain > 1.0 {
+                    snap_imaging::light::brighten(&mut img, v.gain);
+                } else if background.is_none() && look.is_none() && frame.is_none() {
+                    return Ok((shot.jpeg, shot.width, shot.height));
+                }
+            }
             if let Some(bg) = background {
                 img = snap_imaging::composite(&img, &bg, &key);
             }

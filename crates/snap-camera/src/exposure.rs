@@ -3,8 +3,8 @@
 //!
 //! Noise comes from a high ISO value, and the camera only needs one because
 //! the shutter is open for a short time or the aperture is small. So the booth
-//! sets a calm shutter speed, leaves the aperture open and has the camera pick
-//! the lowest ISO that still gives a bright picture.
+//! sets a calm shutter speed, opens the aperture all the way and leaves only the
+//! ISO value to the camera: nothing else changes from photo to photo.
 
 use serde::Serialize;
 use std::io::Cursor;
@@ -71,24 +71,35 @@ const MEDIUM: f64 = 1.0 / 100.0;
 /// Freezes guests who cannot stand still. Much shorter makes lamps flicker.
 const FAST: f64 = 1.0 / 200.0;
 const VERY_FAST: f64 = 1.0 / 400.0;
+/// Only against too much light.
+pub(crate) const SHORTEST: f64 = 1.0 / 1600.0;
 
 /// The shutter speed for the next photo, judging by the light in the last one:
 /// party guests move, so blur is worse than a little noise. Only when it gets
 /// really dark does the shutter stay open longer.
 /// The limits are wider for the speed in use, so it does not jump about.
-pub(crate) fn next_time(last: &Exposure, current: f64) -> f64 {
+/// `ceiling`: the camera goes no further than this ISO value, photos get dark.
+pub(crate) fn next_time(last: &Exposure, current: f64, ceiling: Option<u32>) -> f64 {
     let (Some(iso), Some(seconds), false) = (last.iso, last.seconds, last.flash) else {
         return current;
     };
     let iso_at = |t: f64| f64::from(iso) * seconds / t;
     let limit = |t: f64, iso: f64| {
-        if same_time(t, current) {
+        let limit = if same_time(t, current) {
             iso * 1.5
         } else {
             iso
-        }
+        };
+        ceiling.map_or(limit, |c| limit.min(f64::from(c) * 0.95))
     };
-    if iso_at(FAST) <= limit(FAST, 2500.0) {
+    // So bright that the ISO value cannot go down any further.
+    if iso <= 100 {
+        return (current / 2.0).max(SHORTEST);
+    }
+    if current < FAST && iso_at(FAST) <= 150.0 {
+        return current;
+    }
+    if iso_at(FAST) <= limit(FAST, 3200.0) {
         FAST
     } else if iso_at(MEDIUM) <= limit(MEDIUM, 8000.0) {
         MEDIUM
@@ -96,9 +107,6 @@ pub(crate) fn next_time(last: &Exposure, current: f64) -> f64 {
         SLOW
     }
 }
-
-/// Open, but still sharp for two rows of guests.
-pub(crate) const APERTURE: f64 = 4.0;
 
 impl Light {
     pub fn parse(name: &str) -> Self {
@@ -179,18 +187,13 @@ pub(crate) fn nearest_time(choices: &[String], wanted: f64) -> Option<(&str, f64
         .min_by(|a, b| off(a.1).total_cmp(&off(b.1)))
 }
 
-/// The widest offered aperture that is not wider than [`APERTURE`].
+/// The widest offered aperture: more light, less noise.
 pub(crate) fn best_aperture(choices: &[String]) -> Option<&str> {
     let value = |c: &str| c.trim_start_matches("f/").parse::<f64>().ok();
-    let all = || {
-        choices
-            .iter()
-            .filter_map(|c| Some((c.as_str(), value(c).filter(|n| *n > 0.0)?)))
-    };
-    all()
-        .filter(|(_, n)| *n >= APERTURE - 0.05)
+    choices
+        .iter()
+        .filter_map(|c| Some((c.as_str(), value(c).filter(|n| *n > 0.0)?)))
         .min_by(|a, b| a.1.total_cmp(&b.1))
-        .or_else(|| all().max_by(|a, b| a.1.total_cmp(&b.1)))
         .map(|(c, _)| c)
 }
 
@@ -272,12 +275,12 @@ mod tests {
     }
 
     #[test]
-    fn aperture_is_open_but_not_too_open() {
+    fn aperture_is_wide_open() {
         let fast = list(&["f/1.8", "f/2.8", "f/4", "f/5.6", "f/8"]);
-        assert_eq!(best_aperture(&fast), Some("f/4"));
+        assert_eq!(best_aperture(&fast), Some("f/1.8"));
         let zoomed_in = list(&["f/5.6", "f/6.3", "f/8"]);
         assert_eq!(best_aperture(&zoomed_in), Some("f/5.6"));
-        assert_eq!(best_aperture(&list(&["1.4", "2.8"])), Some("2.8"));
+        assert_eq!(best_aperture(&list(&["2.8", "1.4"])), Some("1.4"));
         // No electronic contact to the lens.
         assert_eq!(best_aperture(&list(&["f/0"])), None);
     }
@@ -295,6 +298,7 @@ mod tests {
 
     #[test]
     fn shutter_speed_follows_the_light() {
+        let next_time = |shot: &Exposure, now| super::next_time(shot, now, None);
         let shot = |iso, seconds| Exposure {
             iso: Some(iso),
             seconds: Some(seconds),
@@ -309,7 +313,17 @@ mod tests {
         assert_eq!(next_time(&shot(16_000, MEDIUM), MEDIUM), SLOW);
         // Right at the limit it stays with what it has.
         assert_eq!(next_time(&shot(3200, FAST), FAST), FAST);
-        assert_eq!(next_time(&shot(1600, MEDIUM), MEDIUM), MEDIUM);
+        assert_eq!(next_time(&shot(2000, MEDIUM), MEDIUM), MEDIUM);
+        // Dark, because the camera stops at ISO 1600.
+        let next_time_up_to = |iso, shot: &Exposure, now| super::next_time(shot, now, Some(iso));
+        assert_eq!(next_time_up_to(1600, &shot(1600, FAST), FAST), MEDIUM);
+        assert_eq!(next_time_up_to(1600, &shot(1400, MEDIUM), MEDIUM), MEDIUM);
+        assert_eq!(next_time_up_to(1600, &shot(1600, MEDIUM), MEDIUM), SLOW);
+        // Bright sun: shorter, and not back at once.
+        assert_eq!(next_time(&shot(100, FAST), FAST), VERY_FAST);
+        assert_eq!(next_time(&shot(200, VERY_FAST), VERY_FAST), VERY_FAST);
+        assert_eq!(next_time(&shot(800, VERY_FAST), VERY_FAST), FAST);
+        assert_eq!(next_time(&shot(100, SHORTEST), SHORTEST), SHORTEST);
         // A flash says nothing about the light in the room.
         let flash = Exposure {
             flash: true,

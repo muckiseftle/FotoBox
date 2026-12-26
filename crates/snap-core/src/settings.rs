@@ -38,6 +38,8 @@ pub mod keys {
     pub const PRINT_COPIES: &str = "print_copies";
     /// CUPS media name (empty = printer default).
     pub const PRINT_MEDIA: &str = "print_media";
+    /// Print brighter than on screen, in thirds of a stop.
+    pub const PRINT_BRIGHTNESS: &str = "print_brightness";
     /// `"true"` to print automatically after each capture.
     pub const AUTO_PRINT: &str = "auto_print";
     /// Maximum prints per photo (0 = unlimited).
@@ -74,6 +76,8 @@ pub mod keys {
     pub const CAMERA_LIGHT: &str = "camera_light";
     /// Brighter or darker photos, in thirds of a stop.
     pub const CAMERA_BRIGHTNESS: &str = "camera_brightness";
+    /// Brighten photos with dark faces.
+    pub const BRIGHT_FACES: &str = "bright_faces";
     /// Live-preview mode: `live` (always), `on_demand` (only after pressing the
     /// shutter), or `off` (show the kiosk background image instead).
     pub const PREVIEW_MODE: &str = "preview_mode";
