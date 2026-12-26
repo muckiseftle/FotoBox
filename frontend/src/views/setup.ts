@@ -1,93 +1,76 @@
 import { api } from '../api';
-import { h, clear, cls, busy, icon } from '../ui';
+import { choice, field, passwordInput } from '../form';
+import { h, clear, cls, brandMark, busy, icon } from '../ui';
 
 export async function renderSetup(app: HTMLElement): Promise<void> {
   clear(app);
   const status = await api.setupStatus().catch(() => null);
-
-  const password = h('input', {
-    type: 'password',
-    class: cls.input,
-    placeholder: 'Mindestens 6 Zeichen',
-    autocomplete: 'new-password',
-    minlength: 6,
-    required: true,
-  }) as HTMLInputElement;
-
-  const eventName = h('input', {
+  let language: 'de' | 'en' = status?.language === 'en' ? 'en' : 'de';
+  const pw = passwordInput({ placeholder: 'mindestens 6 Zeichen', autocomplete: 'new-password', minlength: 6, required: true });
+  const event = h('input', {
     type: 'text',
     class: cls.input,
-    placeholder: 'Event-Name (z. B. Hochzeit Anna & Tom)',
+    maxlength: 80,
+    placeholder: 'z. B. Hochzeit Anna & Tom',
     value: status?.event_name && status.event_name !== 'Mein Event' ? status.event_name : '',
   }) as HTMLInputElement;
-
-  const language = h(
-    'select',
-    { class: cls.input },
-    h('option', { value: 'de' }, 'Deutsch'),
-    h('option', { value: 'en' }, 'English'),
-  ) as HTMLSelectElement;
-  language.value = status?.language ?? 'de';
-
-  const error = h('p', {
-    class: 'flex items-center gap-1.5 text-sm text-red-400 min-h-[1.25rem] mb-2',
-    role: 'alert',
-  });
-
-  const submit = h('button', { type: 'submit', class: cls.button + ' w-full' }, 'Einrichten & loslegen') as HTMLButtonElement;
-
-  const onSubmit = (e: Event) => {
-    e.preventDefault();
-    error.replaceChildren();
-    void busy(submit, async () => {
-        try {
-          await api.submitSetup({
-            admin_password: password.value,
-            event_name: eventName.value,
-            language: language.value,
-          });
-          // Log the operator in immediately so the admin area is reachable.
-          await api.login(password.value).catch(() => {});
-          location.hash = '#/';
-        } catch (err) {
-          error.replaceChildren(icon('alert', 16), err instanceof Error ? err.message : 'Fehler beim Einrichten.');
-        }
-    });
-  };
+  const error = h('p', { class: 'flex items-center gap-1.5 text-sm text-red-400 empty:hidden', role: 'alert' });
+  const submit = h('button', { type: 'submit', class: cls.button + ' w-full' }, 'Los geht’s') as HTMLButtonElement;
 
   app.append(
     h(
       'div',
-      { class: 'min-h-dvh grid place-items-center px-4 py-8' },
+      { class: 'house min-h-dvh grid place-items-center px-4 pt-8 pb-[calc(2rem+var(--osk-h))]' },
       h(
         'form',
-        { class: cls.card + ' w-full max-w-md animate-dialog-in', onsubmit: onSubmit },
-        h('h1', { class: 'text-2xl font-bold mb-1 text-balance animate-enter' }, 'Willkommen bei SnapStation'),
-        h(
-          'p',
-          { class: 'text-slate-400 mb-6 text-sm animate-enter [animation-delay:100ms]' },
-          'Ersteinrichtung — dauert nur einen Moment.',
-        ),
+        {
+          class: 'w-full max-w-md space-y-6 animate-enter',
+          onsubmit: (e: Event) => {
+            e.preventDefault();
+            error.replaceChildren();
+            void busy(submit, async () => {
+              try {
+                await api.submitSetup({ admin_password: pw.input.value, event_name: event.value, language });
+                // Log the operator in and start with the look of the event.
+                await api.login(pw.input.value).catch(() => {});
+                await api.confirmEvent().catch(() => {});
+                location.hash = '#/design';
+              } catch (err) {
+                error.replaceChildren(icon('alert', 16), err instanceof Error ? err.message : 'Das hat nicht geklappt.');
+              }
+            });
+          },
+        },
+        brandMark(56),
         h(
           'div',
-          { class: 'animate-enter [animation-delay:200ms]' },
-          field('Admin-Passwort', password),
-          field('Event-Name', eventName),
-          field('Sprache', language),
+          { class: 'space-y-1.5' },
+          h('h1', { class: 'font-display text-4xl font-extrabold' }, 'Willkommen bei SnapStation'),
+          h('p', { class: 'text-slate-300' }, 'Drei Angaben, dann ist deine Fotobox startklar.'),
+        ),
+        field('Wie heißt dein erstes Event?', event),
+        field('Admin-Passwort', pw.el, 'Schützt die Einstellungen vor den Gästen.'),
+        h(
+          'div',
+          {},
+          h('p', { class: 'text-sm font-medium text-slate-300 mb-1.5' }, 'Sprache für die Gäste'),
+          choice(
+            '',
+            '',
+            language,
+            [
+              { value: 'de', label: 'Deutsch' },
+              { value: 'en', label: 'English' },
+            ],
+            (v) => {
+              language = v;
+            },
+            'grid-cols-2',
+          ),
         ),
         error,
         submit,
       ),
     ),
-  );
-  password.focus();
-}
-
-function field(label: string, input: HTMLElement): HTMLElement {
-  return h(
-    'label',
-    { class: 'block mb-4' },
-    h('span', { class: 'block text-sm text-slate-300 mb-1' }, label),
-    input,
   );
 }

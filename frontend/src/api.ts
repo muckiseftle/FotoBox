@@ -14,7 +14,7 @@ export interface Status {
     state: CameraState;
   };
   photo_count: number;
-  printers: unknown[];
+  printer_count: number;
 }
 
 export interface Photo {
@@ -72,14 +72,6 @@ export interface PrinterInfo {
   message: string;
 }
 
-export interface PrintSettings {
-  printer: string;
-  copies: number;
-  media: string;
-  auto_print: boolean;
-  limit: number;
-}
-
 export interface PrintJobView {
   id: number;
   printer: string;
@@ -97,25 +89,74 @@ export interface Theme {
   title: string;
   subtitle: string;
   kiosk_bg_url: string;
+  /** Transparent PNG laid over the photos (empty = none). */
+  frame_url: string;
 }
 
-export interface KioskSettings {
-  show_gallery: boolean;
-  show_print: boolean;
-  show_qr: boolean;
-  result_seconds: number;
+export type Look = 'none' | 'bw' | 'sepia' | 'warm' | 'cool';
+
+/** All simple settings (backend: options.rs). Most belong to the active event. */
+export interface Options {
+  countdown_seconds: number;
+  countdown_sound: boolean;
+  shutter_sound: boolean;
+  screen_flash: boolean;
+  timer_choice: boolean;
+  filter_choice: boolean;
+  photo_filter: Look;
+  frame_enabled: boolean;
+  start_text: string;
+  mirror_preview: boolean;
+  preview_mode: 'live' | 'on_demand' | 'off';
+  collage_enabled: boolean;
+  collage_layout: string;
+  collage_countdown: number;
+  collage_review: number;
+  collage_paper: 'white' | 'black' | 'brand';
+  language: 'de' | 'en';
+  kiosk_show_gallery: boolean;
+  kiosk_show_print: boolean;
+  kiosk_show_qr: boolean;
   qr_logo: boolean;
   allow_delete_gallery: boolean;
   allow_delete_after_capture: boolean;
+  kiosk_result_seconds: number;
   gallery_idle_seconds: number;
+  airdrop_seconds: number;
+  slideshow_enabled: boolean;
+  slideshow_idle: number;
+  slideshow_interval: number;
+  slideshow_random: boolean;
+  slideshow_title: boolean;
+  auto_print: boolean;
+  print_copies: number;
+  print_limit: number;
+  print_max_copies: number;
+  email_enabled: boolean;
+  /** Mail is switched on and an account is set up (read only). */
+  email_ready: boolean;
+  /** Only for a logged-in admin. */
+  printer?: string;
+  print_media?: string;
+  keyboard_mode: 'auto' | 'on' | 'off';
+  ui_scale: 'normal' | 'large' | 'xlarge';
+  admin_lock_minutes: number;
 }
 
-export interface CollageSettings {
-  enabled: boolean;
-  /** grid2x2 | strip1x3 | strip1x4 | duo1x2 | grid2x3 */
-  layout: string;
-  countdown_seconds: number;
-  review_seconds: number;
+export interface SystemInfo {
+  version: string;
+  disk_total: number | null;
+  disk_free: number | null;
+  disk_low: boolean;
+  can_power: boolean;
+}
+
+/** Network export link of an event. */
+export interface ExportLink {
+  open: boolean;
+  path?: string;
+  /** Unix seconds; 0 = until closed. */
+  until?: number;
 }
 
 /** Shots per collage layout (kept in sync with the backend layout_dims). */
@@ -128,7 +169,6 @@ export const COLLAGE_SHOTS: Record<string, number> = {
 };
 
 export interface EmailSettings {
-  enabled: boolean;
   host: string;
   port: number;
   user: string;
@@ -136,26 +176,10 @@ export interface EmailSettings {
   has_password: boolean;
 }
 
-export interface Comfort {
-  language: string;
-  slideshow_enabled: boolean;
-  slideshow_idle: number;
-  slideshow_interval: number;
-}
-
-export interface CameraSettings {
-  countdown_seconds: number;
-  countdown_sound: boolean;
-  mirror_preview: boolean;
-  camera_index: number;
-  /** 'live' | 'on_demand' | 'off' */
-  preview_mode: string;
-}
-
 export interface CameraInfo {
   info: { model: string; port: string; backend: string };
   state: { state: string; message?: string };
-  settings: CameraSettings;
+  camera_index: number;
   available: { index: number; name: string }[];
 }
 
@@ -224,6 +248,8 @@ export interface EventInfo {
 export interface EventSummary extends EventInfo {
   photo_count: number;
   last_photo_at: string | null;
+  primary: string;
+  background: string;
 }
 
 export interface CurrentEvent {
@@ -308,6 +334,9 @@ export interface NetworkInfo {
   auto: string;
 }
 
+/** Images that belong to the design of an event. */
+export type DesignSlot = 'logo' | 'kiosk-bg' | 'frame';
+
 /** Whether this page runs on the booth itself (kiosk browser on localhost). */
 export function onBoothDevice(): boolean {
   const host = location.hostname.replace(/^\[|\]$/g, '');
@@ -327,11 +356,12 @@ export function linkHost(n: NetworkInfo | null | undefined): string {
  * Base origin used in QR/download links. Never `localhost`: a phone that
  * scans such a link would look for the photo on itself.
  */
+/** Origin of this server at another of its addresses. */
+export function originAt(host: string): string {
+  return `${location.protocol}//${host}${location.port ? `:${location.port}` : ''}`;
+}
 function publicBase(): string {
-  if (publicHost) {
-    const port = location.port ? `:${location.port}` : '';
-    return `${location.protocol}//${publicHost}${port}`;
-  }
+  if (publicHost) return originAt(publicHost);
   return onBoothDevice() ? '' : location.origin;
 }
 /** Whether a photo QR code would work for a guest's phone right now. */
@@ -339,12 +369,26 @@ export function shareReachable(): boolean {
   return publicBase() !== '';
 }
 
+/** The event an admin page was opened for: the server refuses changes once
+ *  another event is active, so nothing lands in the wrong one. */
+let guardEvent = '';
+export function setGuardEvent(ulid: string): void {
+  guardEvent = ulid;
+}
+
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
   // CSRF defense: the backend requires this custom header on every
   // state-changing admin request (a cross-site request cannot set it).
   const method = (init?.method ?? 'GET').toUpperCase();
   if (method !== 'GET' && method !== 'HEAD') {
-    init = { ...init, headers: { ...(init?.headers ?? {}), 'X-Requested-With': 'SnapStation' } };
+    init = {
+      ...init,
+      headers: {
+        ...(init?.headers ?? {}),
+        'X-Requested-With': 'SnapStation',
+        ...(guardEvent && !url.startsWith('/api/events') ? { 'X-Event': guardEvent } : {}),
+      },
+    };
   }
   const res = await fetch(url, init);
   if (!res.ok) {
@@ -396,31 +440,19 @@ export const api = {
 
   // Camera / capture settings
   getCamera: () => request<CameraInfo>('/api/camera'),
-  setCamera: (s: CameraSettings) =>
-    request<{ ok: boolean }>('/api/camera', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(s),
-    }),
+  setCamera: (camera_index: number) => request<{ ok: boolean }>('/api/camera', json('POST', { camera_index })),
   detectCamera: () =>
     request<{ info: { model: string; port: string; backend: string } }>('/api/camera/detect', {
       method: 'POST',
     }),
 
-  capture: () => request<Photo>('/api/capture', { method: 'POST' }),
+  capture: (opts: { look?: Look; collage?: boolean } = {}) => request<Photo>('/api/capture', json('POST', opts)),
   deletePhoto: (token: string) =>
     request<{ ok: boolean }>(`/api/photos/${token}`, { method: 'DELETE' }),
   photos: (limit = 60, offset = 0) =>
     request<Photo[]>(`/api/photos?limit=${limit}&offset=${offset}`),
 
   // Collage / multi-shot
-  getCollage: () => request<CollageSettings>('/api/collage'),
-  setCollage: (s: CollageSettings) =>
-    request<{ ok: boolean }>('/api/collage', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(s),
-    }),
   composeCollage: (tokens: string[], layout: string) =>
     request<Photo>('/api/collage/compose', {
       method: 'POST',
@@ -449,7 +481,7 @@ export const api = {
   chromaPreviewBlob: async (key: ChromaKey, view: 'composite' | 'matte'): Promise<string> => {
     const res = await fetch('/api/chroma/preview', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'SnapStation' },
       body: JSON.stringify({ key, view }),
     });
     if (!res.ok) throw new Error('Vorschau fehlgeschlagen');
@@ -475,23 +507,14 @@ export const api = {
     request<{ ok: boolean }>(`/api/backgrounds/${ulid}`, { method: 'DELETE' }),
 
   // Printing
-  printers: () => request<{ printers: PrinterInfo[]; settings: PrintSettings }>('/api/printers'),
-  print: (token: string) =>
-    request<{ ok: boolean; job_id: number; printer: string; status: string }>('/api/print', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ token }),
-    }),
+  printers: () => request<{ printers: PrinterInfo[] }>('/api/printers'),
+  print: (token: string, copies?: number) =>
+    request<{ ok: boolean; job_id: number; printer: string; status: string }>('/api/print', json('POST', { token, copies })),
   printJobs: () => request<{ jobs: PrintJobView[] }>('/api/print/jobs'),
-  getPrintSettings: () => request<PrintSettings>('/api/print/settings'),
-  setPrintSettings: (s: PrintSettings) =>
-    request<{ ok: boolean }>('/api/print/settings', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(s),
-    }),
 
   // Sharing
+  /** QR code of any address. */
+  qrFor: (data: string) => `/api/qr?data=${encodeURIComponent(data)}`,
   qrUrl: (token: string) => `/api/qr?data=${encodeURIComponent(publicBase() + '/d/' + token)}`,
   downloadPageUrl: (token: string) => `${publicBase()}/d/${token}`,
   getNetwork: () => request<NetworkInfo>('/api/network'),
@@ -543,50 +566,31 @@ export const api = {
       body: JSON.stringify(s),
     }),
 
-  // Kiosk behaviour
-  getKiosk: () => request<KioskSettings>('/api/kiosk'),
-  setKiosk: (s: KioskSettings) =>
-    request<{ ok: boolean }>('/api/kiosk', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(s),
-    }),
-
   // Branding
   getTheme: () => request<Theme>('/api/theme'),
-  putTheme: (t: Theme) =>
-    request<{ ok: boolean }>('/api/theme', {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(t),
-    }),
-  uploadLogo: (bytes: Blob) =>
-    request<{ ok: boolean; logo_url: string }>('/api/branding/logo', {
+  putTheme: (t: Pick<Theme, 'primary' | 'background' | 'title' | 'subtitle'>) =>
+    request<Theme>('/api/theme', json('PUT', t)),
+  uploadDesign: (slot: DesignSlot, bytes: Blob) =>
+    request<Theme>(`/api/branding/${slot}`, {
       method: 'POST',
       headers: { 'Content-Type': bytes.type || 'application/octet-stream' },
       body: bytes,
     }),
-  uploadKioskBg: (bytes: Blob) =>
-    request<{ ok: boolean; kiosk_bg_url: string }>('/api/branding/kiosk-bg', {
-      method: 'POST',
-      headers: { 'Content-Type': bytes.type || 'application/octet-stream' },
-      body: bytes,
-    }),
+  removeDesign: (slot: DesignSlot) => request<Theme>(`/api/branding/${slot}`, { method: 'DELETE' }),
 
-  // Comfort
-  getComfort: () => request<Comfort>('/api/comfort'),
-  setComfort: (c: Comfort) =>
-    request<{ ok: boolean }>('/api/comfort', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(c),
-    }),
+  // Simple settings
+  getOptions: () => request<Options>('/api/options'),
+  setOptions: (patch: Partial<Options>) => request<Options>('/api/options', json('PUT', patch)),
+
+  // The box
+  system: () => request<SystemInfo>('/api/system'),
+  power: (action: 'reboot' | 'poweroff') => request<{ ok: boolean }>('/api/system/power', json('POST', { action })),
 
   // Events
   currentEvent: () => request<CurrentEvent>('/api/events/current'),
   events: () => request<EventList>('/api/events'),
-  createEvent: (name: string) =>
-    request<{ ok: boolean; ulid: string }>('/api/events', json('POST', { name })),
+  createEvent: (name: string, copy_from = '') =>
+    request<{ ok: boolean; ulid: string }>('/api/events', json('POST', { name, copy_from })),
   activateEvent: (ulid: string) =>
     request<{ ok: boolean }>(`/api/events/${ulid}/activate`, { method: 'POST' }),
   confirmEvent: () => request<{ ok: boolean }>('/api/events/confirm', { method: 'POST' }),
@@ -596,6 +600,10 @@ export const api = {
     request<{ ok: boolean; photos: number }>(`/api/events/${ulid}`, { method: 'DELETE' }),
   setEventPrompt: (prompt: boolean) =>
     request<{ ok: boolean }>('/api/events/prompt', json('POST', { prompt })),
+  exportLink: (ulid: string) => request<ExportLink>(`/api/events/${ulid}/link`),
+  openExportLink: (ulid: string, hours: number) =>
+    request<ExportLink>(`/api/events/${ulid}/link`, json('POST', { hours })),
+  closeExportLink: (ulid: string) => request<ExportLink>(`/api/events/${ulid}/link`, { method: 'DELETE' }),
   eventZipUrl: (ulid: string) => `/api/events/${ulid}/export.zip`,
   exportEvent: (ulid: string, device: string) =>
     request<{ ok: boolean }>(`/api/events/${ulid}/export`, json('POST', { device })),

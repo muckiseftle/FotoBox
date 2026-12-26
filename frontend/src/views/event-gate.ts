@@ -1,51 +1,40 @@
 import { api, onBoothDevice, type CurrentEvent, type EventSummary } from '../api';
-import { h, cls, busy, icon, label, statusLine } from '../ui';
-import { eventDate } from './events';
+import { field, passwordInput } from '../form';
+import { h, cls, brandMark, busy, icon, label, statusLine } from '../ui';
+import { eventDate, eventSwatch, photoCount } from './events';
 
 /**
  * After a (re)start the admin decides which event the booth is shooting for:
- * continue the last one, pick another or start a new one. Guests only see a
- * "please wait" card – the choice needs the admin password.
+ * continue the last one, pick another or start a new one. The choice needs
+ * the admin password. Resolves to whether the question is on screen.
  */
-export async function eventGate(stage: HTMLElement, onDone: () => void): Promise<void> {
+export async function eventGate(stage: HTMLElement, onDone: () => void): Promise<boolean> {
   let info: CurrentEvent;
   try {
     info = await api.currentEvent();
   } catch {
-    return;
+    return false;
   }
-  if (!info.confirm_needed) return;
+  if (!info.confirm_needed || !stage.isConnected) return false;
 
-  const body = h('div', { class: 'space-y-4' });
-  const dialog = h(
+  const body = h('div', { class: 'space-y-6' });
+  const layer = h(
     'div',
     {
-      class: cls.card + ' w-full max-w-lg max-h-[calc(100dvh-2rem)] overflow-y-auto animate-dialog-in',
+      class:
+        'house fixed inset-0 z-30 overflow-y-auto overscroll-contain animate-fade-in ' +
+        'px-4 pt-[max(1.5rem,env(safe-area-inset-top))] pb-[calc(max(1.5rem,env(safe-area-inset-bottom))+var(--osk-h))]',
       role: 'dialog',
       'aria-modal': 'true',
       'aria-labelledby': 'gate-title',
     },
     h(
       'div',
-      { class: 'flex items-center gap-3 mb-4' },
-      h('div', { class: 'grid place-items-center w-11 h-11 rounded-xl bg-slate-800 text-slate-200 shrink-0' }, icon('calendar', 22)),
-      h(
-        'div',
-        {},
-        h('h2', { id: 'gate-title', class: 'text-xl font-bold text-balance' }, 'Welches Event läuft?'),
-        h('p', { class: cls.muted }, 'Wählt der Admin einmal nach jedem Start.'),
-      ),
+      { class: 'min-h-full mx-auto max-w-xl flex flex-col justify-center gap-6' },
+      h('div', { class: 'flex items-center gap-3 font-display text-xl font-bold' }, brandMark(32), 'SnapStation'),
+      h('h1', { id: 'gate-title', class: 'font-display text-4xl font-extrabold' }, 'Welches Event läuft?'),
+      body,
     ),
-    body,
-  );
-  const layer = h(
-    'div',
-    {
-      class:
-        'absolute inset-0 z-50 grid place-items-center bg-black/80 backdrop-blur-sm animate-fade-in ' +
-        'px-4 py-[max(1rem,env(safe-area-inset-top))]',
-    },
-    dialog,
   );
   stage.append(layer);
 
@@ -61,52 +50,46 @@ export async function eventGate(stage: HTMLElement, onDone: () => void): Promise
     .authStatus()
     .then((a) => a.authenticated)
     .catch(() => false);
-  if (authed) showChoices();
+  if (authed) void showChoices();
   else showLogin();
+  return true;
 
   function showLogin() {
-    const pw = h('input', {
-      type: 'password',
-      class: cls.input,
-      placeholder: 'Admin-Passwort',
-      autocomplete: 'current-password',
-      'aria-label': 'Admin-Passwort',
-      required: true,
-    }) as HTMLInputElement;
+    const pw = passwordInput({ autocomplete: 'current-password', required: true });
     const err = statusLine();
-    const btn = h('button', { type: 'submit', class: cls.button + ' w-full' }, ...label('Anmelden', 'lock')) as HTMLButtonElement;
+    const btn = h('button', { type: 'submit', class: cls.button + ' w-full' }, ...label('Weiter', 'lock')) as HTMLButtonElement;
     body.replaceChildren(
       h(
         'p',
-        { class: 'text-pretty' },
-        'Zuletzt aktiv: ',
-        h('strong', {}, info.event.name),
-        ` (${info.photo_count === 1 ? '1 Foto' : info.photo_count + ' Fotos'}).`,
+        { class: 'text-slate-300 text-pretty' },
+        'Zuletzt lief ',
+        h('strong', { class: 'text-slate-100' }, info.event.name),
+        ` (${photoCount(info.photo_count)}).`,
       ),
       h(
         'form',
         {
-          class: 'space-y-3',
+          class: 'space-y-4',
           onsubmit: (e: Event) => {
             e.preventDefault();
             void busy(btn, async () => {
               try {
-                await api.login(pw.value);
-                showChoices();
+                await api.login(pw.input.value);
+                await showChoices();
               } catch (e2) {
-                pw.setAttribute('aria-invalid', 'true');
+                pw.input.setAttribute('aria-invalid', 'true');
                 err.show(e2 instanceof Error ? e2.message : 'Anmeldung fehlgeschlagen', 'error');
-                pw.select();
+                pw.input.select();
               }
             });
           },
         },
-        pw,
+        field('Admin-Passwort', pw.el),
         btn,
         err,
       ),
     );
-    pw.focus();
+    pw.input.focus();
   }
 
   async function showChoices() {
@@ -120,8 +103,6 @@ export async function eventGate(stage: HTMLElement, onDone: () => void): Promise
     } catch (e) {
       msg.show(e instanceof Error ? e.message : 'Fehler', 'error');
     }
-    const current = events.find((e) => e.ulid === active);
-    const others = events.filter((e) => e.ulid !== active).slice(0, 6);
 
     const go = (btn: HTMLButtonElement, work: () => Promise<unknown>) =>
       void busy(btn, async () => {
@@ -133,71 +114,55 @@ export async function eventGate(stage: HTMLElement, onDone: () => void): Promise
         }
       });
 
-    const keep = h(
-      'button',
-      { type: 'button', class: cls.button.replace('justify-center', 'justify-start') + ' w-full text-left' },
-      icon('check', 18),
-      h(
-        'span',
-        { class: 'min-w-0' },
-        h('span', { class: 'block truncate' }, `Weiter mit „${info.event.name}"`),
+    const pick = (ev: EventSummary, first: boolean) => {
+      const b = h(
+        'button',
+        {
+          type: 'button',
+          class:
+            'w-full flex items-center gap-4 rounded-[1.25rem] bg-slate-900 p-4 text-left hover:bg-slate-800 ' +
+            'transition-[background-color,scale] duration-150 ease-out active:scale-[0.98]' +
+            (first ? ' ring-2 ring-brand' : ''),
+        },
+        eventSwatch(ev),
         h(
           'span',
-          { class: 'block text-xs font-normal opacity-80' },
-          `${current?.photo_count ?? info.photo_count} Fotos bisher`,
+          { class: 'min-w-0 flex-1' },
+          h('span', { class: 'block font-medium truncate' }, first ? `Weiter mit „${ev.name}“` : ev.name),
+          h('span', { class: 'block text-sm text-slate-400 tabular-nums' }, `${photoCount(ev.photo_count)}, ${eventDate(ev.created_at)}`),
         ),
-      ),
-    ) as HTMLButtonElement;
-    keep.addEventListener('click', () => go(keep, () => api.confirmEvent()));
+        icon('chevron', 20),
+      ) as HTMLButtonElement;
+      b.addEventListener('click', () =>
+        go(b, async () => {
+          if (!first) await api.activateEvent(ev.ulid);
+          await api.confirmEvent();
+        }),
+      );
+      return b;
+    };
+    const current = events.find((e) => e.ulid === active);
+    const others = events.filter((e) => e.ulid !== active).slice(0, 8);
 
-    const name = h('input', {
-      type: 'text',
-      class: cls.input,
-      maxlength: 80,
-      placeholder: 'Name, z. B. Sommerfest 2026',
-      'aria-label': 'Name des neuen Events',
-      required: true,
-    }) as HTMLInputElement;
-    const create = h('button', { type: 'submit', class: cls.ghost + ' shrink-0' }, ...label('Neu anlegen', 'plus')) as HTMLButtonElement;
+    const name = h('input', { type: 'text', class: cls.input, maxlength: 80, placeholder: 'z. B. Sommerfest', required: true }) as HTMLInputElement;
+    const create = h('button', { type: 'submit', class: cls.ghost + ' shrink-0' }, ...label('Anlegen', 'plus')) as HTMLButtonElement;
 
     body.replaceChildren(
-      keep,
+      h('div', { class: 'space-y-2' }, ...(current ? [pick(current, true)] : []), ...others.map((ev) => pick(ev, false))),
       h(
         'form',
         {
-          class: 'space-y-2',
+          class: 'flex items-end gap-2',
           onsubmit: (e: Event) => {
             e.preventDefault();
             go(create, () => api.createEvent(name.value));
           },
         },
-        h('h3', { class: 'text-sm font-semibold text-slate-300' }, 'Neues Event starten'),
-        h('div', { class: 'flex flex-col sm:flex-row gap-2' }, name, create),
+        h('div', { class: 'flex-1 min-w-0' }, field('Oder ein neues Event', name)),
+        create,
       ),
-      others.length
-        ? h(
-            'div',
-            { class: 'space-y-2' },
-            h('h3', { class: 'text-sm font-semibold text-slate-300' }, 'Anderes Event fortsetzen'),
-            ...others.map((ev) => {
-              const b = h(
-                'button',
-                { type: 'button', class: cls.ghost.replace('justify-center', 'justify-between') + ' w-full text-left' },
-                h('span', { class: 'truncate' }, ev.name),
-                h('span', { class: 'text-xs text-slate-400 shrink-0 tabular-nums' }, `${ev.photo_count} Fotos · ${eventDate(ev.created_at)}`),
-              ) as HTMLButtonElement;
-              b.addEventListener('click', () =>
-                go(b, async () => {
-                  await api.activateEvent(ev.ulid);
-                  await api.confirmEvent();
-                }),
-              );
-              return b;
-            }),
-          )
-        : '',
       msg,
     );
-    keep.focus();
+    body.querySelector('button')?.focus();
   }
 }

@@ -10,7 +10,7 @@ terminal-font: "Unifont Regular 16"
         height = 20
         text = "Pfeiltasten: auswählen   ·   Enter: starten"
         align = "center"
-        color = "#94a3b8"
+        color = "#b3aac2"
         font = "Unifont Regular 16"
 }
 
@@ -19,9 +19,9 @@ terminal-font: "Unifont Regular 16"
         width = 60%
         top = 50%
         height = 50%-80
-        item_color = "#cbd5e1"
+        item_color = "#f4f1f8"
         item_font = "Unifont Regular 16"
-        selected_item_color = "#38bdf8"
+        selected_item_color = "#ffd447"
         selected_item_font = "Unifont Regular 16"
         item_height = 20
         item_padding = 0

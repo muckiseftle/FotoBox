@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>SnapStation Brand-Board</title>
+<style>
+@font-face{font-family:"Bricolage Grotesque";src:url("../../frontend/public/fonts/bricolage.woff2") format("woff2");font-weight:200 800}
+@font-face{font-family:"Instrument Sans";src:url("../../frontend/public/fonts/instrument.woff2") format("woff2");font-weight:400 700}
+:root{--ink:#17131f;--kabine:#272133;--papier:#f4f1f8;--blitz:#ffd447;--vorhang:#ff7a8a;--nachbild:#8fe0c8;--leise:#b3aac2}
+*{box-sizing:border-box;margin:0}
+body{background:var(--ink);color:var(--papier);font:400 17px/1.5 "Instrument Sans",system-ui,sans-serif;padding:clamp(20px,4vw,64px)}
+main{max-width:1320px;margin:auto;display:grid;gap:clamp(48px,6vw,88px)}
+h1,h2,h3,.d{font-family:"Bricolage Grotesque","Instrument Sans",system-ui,sans-serif;letter-spacing:-.012em;text-wrap:balance}
+h2{font-size:28px;font-weight:700;margin-bottom:24px}
+h3{font-size:19px;font-weight:700}
+p{text-wrap:pretty;max-width:62ch}.q{color:var(--leise);font-size:15px}
+.kopf{display:grid;grid-template-columns:1.25fr 1fr;gap:clamp(24px,5vw,72px);align-items:center}
+.kopf img{width:min(420px,80%);display:block;margin-bottom:36px}
+.kopf h1{font-size:clamp(34px,4.4vw,58px);line-height:1.05;font-weight:800}
+.kopf p{margin-top:20px;font-size:19px}
+.streifen{background:var(--papier);padding:14px;border-radius:6px;display:grid;gap:12px;width:min(300px,100%);justify-self:center;rotate:2.5deg}
+.streifen div{height:112px}
+.farben{display:grid;grid-template-columns:repeat(6,1fr);border-radius:18px;overflow:hidden;border:1px solid #3d3550}
+.farben>div{padding:110px 18px 20px;min-width:0}.farben b{display:block;font:700 20px "Bricolage Grotesque"}
+.farben code,.farben span{display:block;font:400 14px/1.45 "Instrument Sans"}
+.farben code{margin:2px 0 10px;font-variant-numeric:tabular-nums}
+table{border-collapse:collapse;width:100%;margin-top:24px;font-size:15px;font-variant-numeric:tabular-nums}
+td,th{text-align:left;padding:9px 12px 9px 0;border-bottom:1px solid #3d3550;font-weight:400}th{color:var(--leise)}
+.zwei{display:grid;grid-template-columns:1fr 1fr;gap:clamp(24px,4vw,56px)}
+.drei{display:grid;grid-template-columns:repeat(3,1fr);gap:20px}
+.fl{background:var(--kabine);border-radius:18px;padding:28px}
+.logo{display:grid;place-items:center;height:180px;border-radius:18px}.logo img{max-width:72%}
+.kante{display:flex;align-items:end;gap:28px;justify-content:center}
+.kiosk{border-radius:18px;overflow:hidden;background:var(--bg);color:var(--fg)}
+.bild{height:300px;position:relative;background:radial-gradient(circle at 38% 62%,#e8b894 0 54px,transparent 55px),radial-gradient(circle at 60% 58%,#9b6a4c 0 58px,transparent 59px),radial-gradient(ellipse at 38% 118%,#c94f6d 0 128px,transparent 129px),radial-gradient(ellipse at 61% 118%,#35618e 0 142px,transparent 143px),linear-gradient(160deg,#7d6f93,#4b415e)}
+.leiste{display:flex;justify-content:space-between;align-items:center;padding:20px 24px;position:relative;font:700 22px "Bricolage Grotesque"}
+.leiste i{position:absolute;left:50%;top:-38px;width:80px;height:80px;margin-left:-40px;border-radius:50%;background:var(--ac);border:8px solid #fff}
+.leiste small{font:500 15px "Instrument Sans";padding:10px 16px;border-radius:12px;background:color-mix(in srgb,var(--fg) 13%,transparent)}
+.zahl{position:absolute;inset:0;display:grid;place-items:center;font:800 210px/1 "Bricolage Grotesque";color:#fff;text-shadow:0 4px 24px #0006}
+.zaehl{display:flex;gap:7px;background:#fff;padding:9px;border-radius:4px;margin:auto}.zaehl span{width:40px;height:50px;background:#d9d6de}.zaehl .an{background:var(--blitz)}
+@media(max-width:900px){.kopf,.zwei,.drei{grid-template-columns:1fr}.farben{grid-template-columns:1fr 1fr}.farben>div{padding-top:56px}}
+</style>
+</head>
+<body><main>
+
+<section class="kopf">
+  <div>
+    <img src="logo/logo-dunkler-grund.svg" alt="SnapStation">
+    <h1>Die Fotobox für Gastgeber, die mitfeiern wollen.</h1>
+    <p>Für alle, die zu einer Feier einladen und keine Technik betreuen möchten: Gäste tippen, das Foto ist auf dem Handy, und jedes Event sieht aus wie das eigene.</p>
+  </div>
+  <div class="streifen" aria-hidden="true"><div style="background:var(--blitz)"></div><div style="background:var(--vorhang)"></div><div style="background:var(--nachbild)"></div></div>
+</section>
+
+<section>
+  <h2>Farben</h2>
+  <div class="farben">
+    <div style="background:#17131f"><b>Dunkelkammer</b><code>#17131F</code><span>Hintergrund, Text auf hellen Flächen</span></div>
+    <div style="background:#272133"><b>Kabine</b><code>#272133</code><span>Karten und Flächen</span></div>
+    <div style="background:#f4f1f8;color:#17131f"><b>Fotopapier</b><code>#F4F1F8</code><span>Text, Fotorand</span></div>
+    <div style="background:#ffd447;color:#17131f"><b>Blitz</b><code>#FFD447</code><span>Die eine wichtigste Aktion</span></div>
+    <div style="background:#ff7a8a;color:#17131f"><b>Vorhang</b><code>#FF7A8A</code><span>Löschen, Fehler</span></div>
+    <div style="background:#8fe0c8;color:#17131f"><b>Nachbild</b><code>#8FE0C8</code><span>Verbunden, erledigt</span></div>
+  </div>
+  <div class="zwei" style="margin-top:28px">
+    <p>Die Namen kommen aus der Fotokabine: außen dunkel, ein Vorhang, dann der Blitz. Pro Ansicht gibt es nur einen gelben Knopf, deshalb findet ihn jeder Gast sofort.</p>
+    <table>
+      <tr><th>Kontrast zu</th><th>Dunkelkammer</th><th>Kabine</th></tr>
+      <tr><td>Fotopapier</td><td>16,3 : 1</td><td>13,9 : 1</td></tr>
+      <tr><td>Blitz</td><td>12,8 : 1</td><td>10,9 : 1</td></tr>
+      <tr><td>Nachbild</td><td>11,9 : 1</td><td>10,1 : 1</td></tr>
+      <tr><td>Vorhang</td><td>7,3 : 1</td><td>6,2 : 1</td></tr>
+    </table>
+  </div>
+</section>
+
+<section>
+  <h2>Schriften</h2>
+  <div class="zwei">
+    <div><p class="d" style="font-size:clamp(48px,6vw,84px);line-height:1;font-weight:800">Bitte lächeln</p>
+      <p style="margin-top:20px"><strong>Bricolage Grotesque</strong> für Überschriften, Eventnamen und Zahlen. Etwas eigenwillig gezeichnet, dadurch auch aus drei Metern erkennbar.</p>
+      <p class="q">Größen 84, 48, 28, 19 px, Schnitte 700 und 800</p></div>
+    <div><p style="font-size:26px;line-height:1.35">Handy-Kamera auf den Code halten, dein Foto öffnet sich.</p>
+      <p style="margin-top:20px"><strong>Instrument Sans</strong> für alles, was man liest oder antippt. Ruhig und auch klein gut lesbar.</p>
+      <p class="q">Größen 26, 17, 15 px, Schnitte 400 bis 600</p>
+      <p class="q" style="margin-top:16px">Beide unter SIL Open Font License 1.1 und in der App enthalten, die Box braucht dafür kein Internet. Ersatz: system-ui, sans-serif.</p></div>
+  </div>
+</section>
+
+<section>
+  <h2>Logo</h2>
+  <div class="drei">
+    <div class="logo" style="background:var(--kabine)"><img src="logo/logo-dunkler-grund.svg" alt="Logo auf dunklem Grund"></div>
+    <div class="logo" style="background:var(--papier)"><img src="logo/logo-heller-grund.svg" alt="Logo auf hellem Grund"></div>
+    <div class="logo" style="background:var(--blitz)"><img src="logo/logo-einfarbig-schwarz.svg" alt="Einfarbiges Logo"></div>
+  </div>
+  <div class="zwei" style="margin-top:28px;align-items:center">
+    <p>Ein Fotostreifen, aus dem nach rechts und nach links ein Bild herausrutscht. Zusammen ergibt das ein S. Es bleibt einfarbig und in 24 Pixeln lesbar.</p>
+    <div class="kante"><img src="logo/bildmarke-farbig.svg" width="96" alt="Bildmarke 96 Pixel"><img src="logo/bildmarke-farbig.svg" width="48" alt="48 Pixel"><img src="logo/bildmarke-farbig.svg" width="24" alt="24 Pixel"><img src="logo/icon.svg" width="96" style="border-radius:22px" alt="App-Symbol"></div>
+  </div>
+</section>
+
+<section>
+  <h2>Auf der Box</h2>
+  <div class="drei">
+    <div class="kiosk" style="--bg:#17131f;--fg:#f4f1f8;--ac:#ffd447"><div class="bild"></div><div class="leiste">Mein Event<i></i><small>Galerie</small></div></div>
+    <div class="kiosk" style="--bg:#17131f;--fg:#f4f1f8"><div class="bild"><div class="zahl">2</div></div><div class="leiste" style="padding:8px"><div class="zaehl"><span class="an"></span><span class="an"></span><span></span></div></div></div>
+    <div class="kiosk" style="--bg:#f4f0f3;--fg:#17131f;--ac:#8b3a52"><div class="bild"></div><div class="leiste">Lea &amp; Jonas<i></i><small>Galerie</small></div></div>
+  </div>
+  <div class="drei" style="margin-top:16px">
+    <p class="q">Hausfarben, wenn ein Event kein eigenes Design hat.</p>
+    <p class="q">Der Countdown füllt einen Fotostreifen, Bild für Bild.</p>
+    <p class="q">Jedes Event bringt eigene Farben mit. Aufbau und Schrift bleiben.</p>
+  </div>
+</section>
+
+<section>
+  <h2>Bitte nicht</h2>
+  <div class="drei">
+    <div class="fl"><h3>Zweimal Gelb</h3><p class="q" style="margin-top:8px">Zwei gelbe Knöpfe in einer Ansicht nehmen sich gegenseitig die Wirkung.</p></div>
+    <div class="fl"><h3>Logo umfärben</h3><p class="q" style="margin-top:8px">Auf bunten Flächen und Fotos die einfarbige Fassung nehmen.</p></div>
+    <div class="fl"><h3>Farbe allein</h3><p class="q" style="margin-top:8px">Fehler und Erfolg immer auch mit Symbol und Text zeigen.</p></div>
+  </div>
+</section>
+</main></body></html>

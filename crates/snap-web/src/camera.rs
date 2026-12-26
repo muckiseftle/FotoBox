@@ -1,8 +1,6 @@
-//! Camera / capture settings.
-//!
-//! App-level capture options (countdown, beep, selfie mirror), live preview mode
-//! and which webcam to use. `GET /api/camera` is public (the kiosk needs these);
-//! changes, re-detect and switching require an admin.
+//! Camera status and which webcam to use. How photos are taken (countdown,
+//! preview mode, …) belongs to the event and lives in `options.rs`.
+//! `GET /api/camera` is public; re-detect and switching require an admin.
 
 use crate::auth::AdminAuth;
 use crate::error::ApiError;
@@ -10,43 +8,18 @@ use crate::state::AppState;
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::Json;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::{json, Value};
 use snap_core::settings::{self, keys};
 
-#[derive(Serialize, Deserialize)]
-pub struct CameraSettings {
-    pub countdown_seconds: i64,
-    pub countdown_sound: bool,
-    pub mirror_preview: bool,
-    #[serde(default)]
-    pub camera_index: i64,
-    /// `live` | `on_demand` | `off`
-    #[serde(default = "default_preview_mode")]
-    pub preview_mode: String,
+async fn selected_index(st: &AppState) -> Result<i64, ApiError> {
+    Ok(settings::get_or(&st.db, keys::CAMERA_INDEX, "0")
+        .await?
+        .parse()
+        .unwrap_or(0))
 }
 
-fn default_preview_mode() -> String {
-    "live".to_string()
-}
-
-async fn load(st: &AppState) -> Result<CameraSettings, ApiError> {
-    Ok(CameraSettings {
-        countdown_seconds: settings::get_or(&st.db, keys::COUNTDOWN_SECONDS, "3")
-            .await?
-            .parse()
-            .unwrap_or(3),
-        countdown_sound: settings::get_or(&st.db, keys::COUNTDOWN_SOUND, "true").await? == "true",
-        mirror_preview: settings::get_or(&st.db, keys::MIRROR_PREVIEW, "false").await? == "true",
-        camera_index: settings::get_or(&st.db, keys::CAMERA_INDEX, "0")
-            .await?
-            .parse()
-            .unwrap_or(0),
-        preview_mode: settings::get_or(&st.db, keys::PREVIEW_MODE, "live").await?,
-    })
-}
-
-/// Public: live status, capture settings, and the list of available cameras.
+/// Public: live status and the list of available cameras.
 pub async fn get_camera(State(st): State<AppState>) -> Result<Json<Value>, ApiError> {
     let state = st.camera.subscribe_state().borrow().clone();
     let cams = tokio::task::spawn_blocking(snap_camera::webcam::list_cameras)
@@ -59,46 +32,24 @@ pub async fn get_camera(State(st): State<AppState>) -> Result<Json<Value>, ApiEr
     Ok(Json(json!({
         "info": st.camera.info(),
         "state": state,
-        "settings": load(&st).await?,
+        "camera_index": selected_index(&st).await?,
         "available": available,
     })))
 }
 
-/// Admin: save capture settings; switches the webcam live if the index changed.
+#[derive(Deserialize)]
+pub struct CameraChoice {
+    camera_index: i64,
+}
+
+/// Admin: use another webcam.
 pub async fn set_camera(
     _admin: AdminAuth,
     State(st): State<AppState>,
-    Json(s): Json<CameraSettings>,
+    Json(req): Json<CameraChoice>,
 ) -> Result<Json<Value>, ApiError> {
-    settings::set(
-        &st.db,
-        keys::COUNTDOWN_SECONDS,
-        &s.countdown_seconds.clamp(0, 10).to_string(),
-    )
-    .await?;
-    settings::set(
-        &st.db,
-        keys::COUNTDOWN_SOUND,
-        if s.countdown_sound { "true" } else { "false" },
-    )
-    .await?;
-    settings::set(
-        &st.db,
-        keys::MIRROR_PREVIEW,
-        if s.mirror_preview { "true" } else { "false" },
-    )
-    .await?;
-    let mode = match s.preview_mode.as_str() {
-        "on_demand" | "off" => s.preview_mode.as_str(),
-        _ => "live",
-    };
-    settings::set(&st.db, keys::PREVIEW_MODE, mode).await?;
-
-    let prev = settings::get_or(&st.db, keys::CAMERA_INDEX, "0")
-        .await?
-        .parse::<i64>()
-        .unwrap_or(0);
-    let idx = s.camera_index.max(0);
+    let prev = selected_index(&st).await?;
+    let idx = req.camera_index.clamp(0, 64);
     settings::set(&st.db, keys::CAMERA_INDEX, &idx.to_string()).await?;
     if idx != prev {
         st.camera.use_webcam(idx as u32).await.map_err(|e| {
@@ -108,7 +59,6 @@ pub async fn set_camera(
             )
         })?;
     }
-
     Ok(Json(json!({ "ok": true })))
 }
 

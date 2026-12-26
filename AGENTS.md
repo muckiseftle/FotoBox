@@ -26,6 +26,13 @@ Das Frontend wird nach `crates/snap-web/assets` gebaut und per `rust-embed` eing
 - Events: Fotos hängen über `photos.session_id` an einem Event (`sessions`-Tabelle);
   `events::active()` liefert das aktive Event – neue Aufnahmen und alle Gästelisten nur darüber.
   ZIP-Export: `zipstore.rs` (stored, streamend, ZIP64), USB: `drives.rs` (lsblk + udisksctl).
+- Einstellungen: `crates/snap-web/src/options.rs` ist die Tabelle aller einfachen Einstellungen
+  (`GET/PUT /api/options`). `EVENT_KEYS` in `snap-core/src/settings.rs` legt fest, was **pro Event**
+  gilt; `settings::event_*` liest erst das Event, dann den Standard. Neues Event = eigene Werte oder
+  Kopie eines anderen. Eine neue Einstellung gehört in beide Listen und an **genau eine** Stelle der Oberfläche,
+  andere Seiten verweisen mit `linkRow()` darauf. Zeiten stehen gesammelt in `views/times.ts`.
+- Export übers Netzwerk: `export_link.rs` (`/e/<token>`, Ablauf, ZIP und Auswahl). Alle Gästeseiten außerhalb
+  der PWA (`/d`, `/portal`, `/e`) teilen sich Gerüst und Farben aus `pages.rs`.
 - Netzwerk-Seite: `wifi.rs` (nmcli). Rechte für den Dienstbenutzer kommen aus
   `packaging/deb/root/usr/share/polkit-1/rules.d/50-snapstation.rules`.
 - Läuft der Server mit `SNAP_UPDATE_REQUEST`, installiert nicht die App sich selbst, sondern das
@@ -45,10 +52,22 @@ Für UI-Arbeit am Frontend diese Skills heranziehen:
 | Oberflächen, Icons, Schatten, Radien | `better-ui` |
 | Tastatur, Fokus, ARIA, reduzierte Bewegung | `better-accessibility` |
 | Handy / installierte PWA | `mobile-native` |
-| Ladezustände | `crosshair-skeleton` (sparsam!), sonst `skeleton()` aus `ui.ts` |
+| Ladezustände | `skeleton()` aus `ui.ts` |
 | Gesamt-Review eines Screens | `better-interface`, `interface-review` |
 
+## Marke
+
+`docs/brand/marke.md` (Farben, Schriften, Logo, Don'ts) und `docs/brand/brand-board.html`. Einstellungen tragen
+immer die Hausfarben (Klasse `.house`), Gäste-Bildschirme das Design des Events (`bg-bg`, `text-ink`, `bg-ink/12`,
+`bg-brand`; keine `slate-*`-Klassen). Überschriften mit `font-display`.
+
 ## Frontend-Konventionen
+
+- **Aufbau:** `main.ts` trennt Event-Seiten (erst nach Auswahl eines Events erreichbar) und Seiten der Box; Menü in
+  `ui.ts` (`EVENT_NAV`, `BOX_NAV`). Seiten bestehen aus `form.ts`-Bausteinen (`section`, `optToggle`, `optStepper`,
+  `choice`), die sofort speichern. Timer nur über `every()`/`onLeave()` aus `lifecycle.ts`, sonst laufen sie weiter.
+- **Bildschirmtastatur:** `osk.ts` gilt für alle Textfelder am Gerät. Feste Elemente am unteren Rand rechnen
+  `var(--osk-h)` ein.
 
 - **Bausteine aus `frontend/src/ui.ts` verwenden**, keine eigenen Klassenketten:
   `cls.button` (eine primäre Aktion pro Ansicht), `cls.ghost`, `cls.danger`, `cls.glass` (auf dem Kamerabild),

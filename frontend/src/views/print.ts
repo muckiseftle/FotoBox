@@ -1,165 +1,101 @@
-import { api, type PrinterInfo, type PrintJobView, type PrintSettings } from '../api';
-import { h, clear, cls, adminPage, statusLine } from '../ui';
+import { api, type PrinterInfo, type PrintJobView } from '../api';
+import { linkRow, optStepper, optToggle, rows, section } from '../form';
+import { every } from '../lifecycle';
+import { options } from '../options';
+import { h, clear, cls, adminPage, icon } from '../ui';
 
-function stateColor(state: string): string {
-  if (state === 'stopped' || state === 'error') return 'text-red-400';
-  if (state === 'unknown') return 'text-amber-400';
-  return 'text-emerald-400';
-}
-
-function printerCard(p: PrinterInfo): HTMLElement {
-  return h(
-    'div',
-    { class: cls.card },
-    h(
-      'div',
-      { class: 'flex items-center justify-between mb-1' },
-      h('span', { class: 'font-medium truncate' }, p.name),
-      p.is_default ? h('span', { class: 'text-xs text-brand' }, 'Standard') : '',
-    ),
-    h('div', { class: 'text-sm ' + stateColor(p.state) }, p.message),
-  );
-}
+const JOB: Record<string, [string, string]> = {
+  done: ['Gedruckt', 'text-emerald-400'],
+  error: ['Fehler', 'text-red-400'],
+  printing: ['Druckt', 'text-amber-300'],
+  pending: ['Wartet', 'text-slate-300'],
+};
 
 function jobRow(j: PrintJobView): HTMLElement {
-  const badge = h(
-    'span',
-    {
-      class:
-        'text-xs px-2 py-0.5 rounded-full ' +
-        (j.status === 'error'
-          ? 'bg-red-500/20 text-red-300'
-          : j.status === 'done'
-            ? 'bg-emerald-500/20 text-emerald-300'
-            : 'bg-sky-500/20 text-sky-300'),
-    },
-    j.status,
-  );
+  const [text, tone] = JOB[j.status] ?? [j.status, 'text-slate-300'];
   return h(
     'div',
-    { class: 'flex items-center gap-3 py-2 border-b border-slate-800 last:border-0' },
+    { class: 'flex items-center gap-4 py-3' },
     j.token
-      ? h('img', { class: 'w-12 h-12 rounded object-cover bg-slate-800', src: api.thumbUrl(j.token), alt: '' })
-      : h('div', { class: 'w-12 h-12 rounded bg-slate-800' }),
+      ? h('img', { class: 'size-12 rounded-md object-cover bg-slate-800', src: api.thumbUrl(j.token), alt: '' })
+      : h('div', { class: 'size-12 rounded-md bg-slate-800' }),
     h(
       'div',
       { class: 'min-w-0 flex-1' },
-      h('div', { class: 'text-sm truncate' }, j.printer),
-      h('div', { class: 'text-xs text-slate-400 truncate' }, j.message ?? j.created_at),
+      h('p', { class: 'font-medium ' + tone }, text),
+      h('p', { class: cls.muted + ' truncate' }, j.message || j.printer || 'Standarddrucker'),
     ),
-    badge,
   );
 }
 
-function field(label: string, input: HTMLElement): HTMLElement {
-  return h(
-    'label',
-    { class: 'block mb-3' },
-    h('span', { class: 'block text-sm text-slate-300 mb-1' }, label),
-    input,
-  );
+/** The printer that will be used, in one line. */
+export function printerState(list: PrinterInfo[], chosen: string): string {
+  if (!list.length) return 'keiner gefunden';
+  const p = list.find((x) => x.name === chosen) ?? list.find((x) => x.is_default) ?? list[0]!;
+  return p.state === 'stopped' ? `${p.name}: gestört` : p.name;
 }
 
 export async function renderPrint(app: HTMLElement): Promise<void> {
   clear(app);
-  let data: { printers: PrinterInfo[]; settings: PrintSettings };
-  try {
-    data = await api.printers();
-  } catch (e) {
-    app.append(adminPage('print', h('p', { class: 'text-red-400' }, String(e))));
-    return;
-  }
-  const s = data.settings;
-
-  const printerSel = h(
-    'select',
-    { class: cls.input },
-    h('option', { value: '' }, 'Standarddrucker'),
-    ...data.printers.map((p) => h('option', { value: p.name }, p.name)),
-  ) as HTMLSelectElement;
-  printerSel.value = s.printer;
-  const copies = h('input', { type: 'number', min: 1, max: 20, value: s.copies, class: cls.input }) as HTMLInputElement;
-  const media = h('input', {
-    type: 'text',
-    value: s.media,
-    placeholder: 'z. B. om_4x6_4x6in (leer = Standard)',
-    class: cls.input,
-  }) as HTMLInputElement;
-  const limit = h('input', { type: 'number', min: 0, max: 50, value: s.limit, class: cls.input }) as HTMLInputElement;
-  const autoPrint = h('input', { type: 'checkbox', class: 'w-5 h-5 accent-brand' }) as HTMLInputElement;
-  autoPrint.checked = s.auto_print;
-
-  const saveMsg = statusLine('span');
-  const saveBtn = h(
-    'button',
-    {
-      class: cls.button,
-      onclick: async () => {
-        try {
-          await api.setPrintSettings({
-            printer: printerSel.value,
-            copies: Number(copies.value) || 1,
-            media: media.value,
-            auto_print: autoPrint.checked,
-            limit: Number(limit.value) || 0,
-          });
-          saveMsg.show('Gespeichert', 'success');
-          setTimeout(() => saveMsg.show(''), 2500);
-        } catch (e) {
-          saveMsg.show(e instanceof Error ? e.message : 'Fehler', 'error');
-        }
-      },
-    },
-    'Speichern',
-  );
-
-  const jobsBox = h('div', { class: 'divide-y divide-slate-800' });
-  const loadJobs = async () => {
-    try {
-      const { jobs } = await api.printJobs();
-      jobsBox.replaceChildren(
-        ...(jobs.length ? jobs.map(jobRow) : [h('p', { class: 'text-slate-400' }, 'Noch keine Druckaufträge.')]),
-      );
-    } catch {
-      /* ignore transient */
-    }
-  };
-  await loadJobs();
+  const o = options();
+  if (!o) return;
+  const times = (n: number) => `${n} ×`;
+  const printer = h('div', {}, rows(linkRow('Drucker', '…', '#/devices', 'Gilt für alle Events.')));
+  const jobs = h('div', { class: 'divide-y divide-slate-700/70 -my-3' }, h('p', { class: 'py-3 ' + cls.muted }, 'Wird geladen …'));
 
   app.append(
     adminPage(
       'print',
-      h('h1', { class: 'text-xl font-bold mb-4' }, 'Drucken'),
-      h(
-        'div',
-        { class: 'grid gap-4 sm:grid-cols-2 lg:grid-cols-3 mb-6' },
-        ...(data.printers.length
-          ? data.printers.map(printerCard)
-          : [h('p', { class: 'text-slate-400' }, 'Kein Drucker erkannt.')]),
-      ),
-      h(
-        'div',
-        { class: cls.card + ' mb-6' },
-        h('h2', { class: 'font-semibold mb-3' }, 'Druck-Einstellungen'),
-        field('Drucker', printerSel),
-        field('Kopien', copies),
-        field('Medienformat (CUPS)', media),
-        field('Maximale Drucke pro Foto (0 = unbegrenzt)', limit),
-        h('label', { class: 'flex items-center gap-3 my-3' }, autoPrint, 'Automatisch nach jeder Aufnahme drucken'),
-        h('div', { class: 'flex items-center gap-3' }, saveBtn, saveMsg),
-      ),
-      h(
-        'div',
-        { class: cls.card },
-        h(
-          'div',
-          { class: 'flex items-center justify-between mb-2' },
-          h('h2', { class: 'font-semibold' }, 'Druck-Warteschlange'),
-          h('button', { class: cls.ghost, onclick: () => void loadJobs() }, 'Aktualisieren'),
+      'Drucken',
+      '',
+      section(
+        'Gäste',
+        '',
+        rows(
+          optToggle('kiosk_show_print', 'Drucken anbieten', 'Knopf unter dem fertigen Foto.'),
+          optStepper('print_max_copies', 'Höchstens auf einmal', 'Ab 2 wählen Gäste die Anzahl selbst.', [1, 2, 3, 4, 5], times),
+          optStepper(
+            'print_limit',
+            'Limit pro Foto',
+            'Spart Papier: so oft darf dasselbe Foto gedruckt werden.',
+            [0, 1, 2, 3, 4, 5, 6, 8, 10, 15, 20, 30, 50],
+            (n) => (n ? times(n) : 'ohne'),
+          ),
         ),
-        jobsBox,
       ),
-      h('a', { href: '#/admin', class: 'inline-block mt-6 ' + cls.ghost }, 'Zurück zum Admin'),
+      section(
+        'Automatik',
+        '',
+        rows(
+          optToggle('auto_print', 'Jedes Foto sofort drucken', 'Collagen kommen als fertiges Bild, nicht einzeln.'),
+          optStepper('print_copies', 'Abzüge pro Auftrag', '', [1, 2, 3, 4, 5, 6, 8, 10], times),
+        ),
+      ),
+      section('Drucker', '', printer),
+      section('Letzte Aufträge', '', jobs),
     ),
   );
+
+  void api
+    .printers()
+    .then((r) =>
+      printer.replaceChildren(
+        rows(linkRow('Drucker', printerState(r.printers, o.printer ?? ''), '#/devices', 'Gilt für alle Events.')),
+      ),
+    )
+    .catch(() => {});
+  const load = async () => {
+    try {
+      const r = await api.printJobs();
+      jobs.replaceChildren(
+        ...(r.jobs.length
+          ? r.jobs.slice(0, 12).map(jobRow)
+          : [h('p', { class: 'py-3 flex items-center gap-2 ' + cls.muted }, icon('printer', 18), 'Noch nichts gedruckt.')]),
+      );
+    } catch {
+      /* the next round tries again */
+    }
+  };
+  every(5000, () => void load());
+  await load();
 }

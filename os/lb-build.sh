@@ -68,10 +68,10 @@ cp "$repo/branding/icon-256.png" config/includes.chroot/usr/share/plymouth/theme
 icon_b64=$(base64 -w0 "$repo/branding/icon-256.png")
 cat >config/bootloaders/splash.svg <<SVG
 <svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="640" height="480">
-  <rect width="640" height="480" fill="#0b0f17"/>
+  <rect width="640" height="480" fill="#17131f"/>
   <image x="264" y="36" width="112" height="112" xlink:href="data:image/png;base64,$icon_b64"/>
   <text x="320" y="190" text-anchor="middle" font-family="DejaVu Sans" font-weight="bold" font-size="28" fill="#ffffff">SnapStation</text>
-  <text x="320" y="214" text-anchor="middle" font-family="DejaVu Sans" font-size="13" fill="#94a3b8">Version $version  ·  Debian 13</text>
+  <text x="320" y="214" text-anchor="middle" font-family="DejaVu Sans" font-size="13" fill="#b3aac2">Version $version  ·  Debian 13</text>
 </svg>
 SVG
 cat >config/includes.chroot/etc/snapstation-os-release <<REL

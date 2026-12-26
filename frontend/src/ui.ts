@@ -1,7 +1,6 @@
 // Tiny DOM helpers and shared style tokens — no framework, minimal payload.
 
-import { t } from './i18n';
-import { api } from './api';
+import { api, type CurrentEvent } from './api';
 
 type Attrs = Record<string, unknown>;
 
@@ -97,6 +96,40 @@ const ICONS = {
   eject: ['M5 19h14', 'm12 5-7 9h14z'],
   calendar: ['M8 2v4', 'M16 2v4', 'M3 6a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z', 'M3 10h18'],
   lock: ['M5 11h14a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2z', 'M7 11V7a5 5 0 0 1 10 0v4'],
+  palette: [
+    'M12 22a10 10 0 1 1 10-10c0 2.2-1.8 4-4 4h-1.5a1.8 1.8 0 0 0-1.4 2.9 1.9 1.9 0 0 1-1.5 3.1z',
+    'M7.5 11.5h.01',
+    'M10.5 7.5h.01',
+    'M15 7.8h.01',
+    'M17.6 11.7h.01',
+  ],
+  scissors: ['M9 6a3 3 0 1 1-6 0 3 3 0 0 1 6 0z', 'M9 18a3 3 0 1 1-6 0 3 3 0 0 1 6 0z', 'M20 4 8.12 15.88', 'M14.47 14.48 20 20', 'M8.12 8.12 12 12'],
+  clock: ['M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0z', 'M12 6v6l4 2'],
+  globe: ['M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0z', 'M2 12h20', 'M12 2a15 15 0 0 1 4 10 15 15 0 0 1-4 10 15 15 0 0 1-4-10 15 15 0 0 1 4-10z'],
+  mail: ['M4 4h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z', 'm22 7-8.97 5.7a2 2 0 0 1-2.06 0L2 7'],
+  home: ['M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-7H9v7H4a1 1 0 0 1-1-1z'],
+  power: ['M12 2v10', 'M18.4 6.6a9 9 0 1 1-12.77.04'],
+  share: ['M12 15V3', 'm8 7 4-4 4 4', 'M5 12v7a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-7'],
+  menu: ['M4 6h16', 'M4 12h16', 'M4 18h16'],
+  chevron: ['m9 18 6-6-6-6'],
+  minus: ['M5 12h14'],
+  keyboard: [
+    'M4 5h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2z',
+    'M6 9h.01',
+    'M10 9h.01',
+    'M14 9h.01',
+    'M18 9h.01',
+    'M8 13h.01',
+    'M12 13h.01',
+    'M16 13h.01',
+    'M8 16h8',
+  ],
+  keyboardHide: ['M4 3h16a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z', 'M6 7h.01', 'M10 7h.01', 'M14 7h.01', 'M18 7h.01', 'M8 11h8', 'm9 18 3 3 3-3'],
+  backspace: ['M20 5H9l-7 7 7 7h11a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2z', 'm18 9-6 6', 'm12 9 6 6'],
+  enter: ['M20 4v7a4 4 0 0 1-4 4H4', 'm9 10-5 5 5 5'],
+  shift: ['M9 18v-6H5l7-8 7 8h-4v6z'],
+  eye: ['M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z', 'M15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0z'],
+  frame: ['M3 3h18v18H3z', 'M7 7h10v8H7z'],
   refresh: [
     'M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8',
     'M21 3v5h-5',
@@ -113,8 +146,8 @@ const SVG_NS = 'http://www.w3.org/2000/svg';
 export function icon(name: IconName, size = 20, extraClass = ''): SVGSVGElement {
   const svg = document.createElementNS(SVG_NS, 'svg');
   svg.setAttribute('viewBox', '0 0 24 24');
-  svg.setAttribute('width', String(size));
-  svg.setAttribute('height', String(size));
+  // In rem, so icons grow with the text („Größe der Bedienung“).
+  svg.style.width = svg.style.height = `${size / 16}rem`;
   svg.setAttribute('fill', 'none');
   svg.setAttribute('stroke', 'currentColor');
   svg.setAttribute('stroke-width', '2');
@@ -140,26 +173,33 @@ const press =
   'not-disabled:active:scale-[0.96]';
 
 const btnBase =
-  'inline-flex items-center justify-center gap-2 rounded-xl font-semibold px-5 py-3 min-h-11 ' +
+  'inline-flex items-center justify-center gap-2 rounded-[0.875rem] font-semibold px-5 py-3 min-h-12 ' +
   'disabled:opacity-40 disabled:cursor-not-allowed ' +
   press;
 
 export const cls = {
   input:
-    'w-full rounded-xl bg-slate-800/80 border border-slate-600 px-4 py-3 text-base text-slate-100 ' +
+    'w-full rounded-[0.875rem] bg-slate-950/60 border border-slate-500 px-4 py-3 min-h-12 text-base text-slate-100 ' +
     'placeholder:text-slate-500 outline-none transition-[border-color,box-shadow] duration-150 ' +
     'focus:border-brand focus:ring-2 focus:ring-brand/40 aria-invalid:border-red-400',
+  /** Input on a guest screen (follows the event design). */
+  guestInput:
+    'w-full rounded-[0.875rem] bg-ink/8 border border-ink/50 px-4 py-3 min-h-12 text-base text-ink ' +
+    'placeholder:text-ink/60 outline-none focus:border-ink aria-invalid:border-red-400',
   button: btnBase + ' bg-brand text-on-brand hover:brightness-110 not-disabled:active:brightness-95',
-  ghost: btnBase + ' font-medium bg-slate-800 text-slate-100 hover:bg-slate-700',
-  danger: btnBase + ' font-medium bg-red-600/90 text-white hover:bg-red-600',
-  /** Glassy control on top of the live camera image. */
+  /** Quiet button; follows the text colour, so it works on every event design. */
+  ghost: btnBase + ' font-medium bg-ink/12 text-ink hover:bg-ink/20',
+  danger: btnBase + ' font-medium bg-red-600 text-white hover:brightness-110',
+  /** Control on top of the live camera image. */
   glass:
-    'inline-flex items-center justify-center gap-2 rounded-xl bg-black/45 text-white text-sm font-medium ' +
-    'px-4 py-3 min-h-11 backdrop-blur-md whitespace-nowrap shrink-0 hover:bg-black/60 ' +
+    'inline-flex items-center justify-center gap-2 rounded-[0.875rem] bg-slate-950/65 text-white font-medium ' +
+    'px-4 py-3 min-h-12 whitespace-nowrap shrink-0 hover:bg-slate-950/80 ' +
     press,
-  card: 'rounded-2xl bg-slate-900/70 border border-slate-800 p-5 shadow-[0_1px_2px_rgb(0_0_0/0.3)]',
-  /** Muted helper text with enough contrast on the dark surfaces (slate-400 ≈ 7:1). */
+  card: 'rounded-[1.25rem] bg-slate-900 p-5 sm:p-6',
+  /** Muted helper text with enough contrast on the dark surfaces (≈ 7:1). */
   muted: 'text-sm text-slate-400',
+  h1: 'font-display text-3xl font-bold',
+  h2: 'font-display text-lg font-semibold',
 };
 
 /** Button content: optional leading icon + label. */
@@ -197,7 +237,7 @@ export async function busy<T>(btn: HTMLButtonElement, work: () => Promise<T>): P
 
 type Tone = 'info' | 'success' | 'error' | 'warning';
 const toneCls: Record<Tone, string> = {
-  info: 'text-slate-300',
+  info: 'text-ink/85',
   success: 'text-emerald-400',
   error: 'text-red-400',
   warning: 'text-amber-300',
@@ -210,14 +250,14 @@ export function statusLine(tag: 'p' | 'span' = 'p'): HTMLElement & {
   show: (text: string, tone?: Tone, clearAfterMs?: number) => void;
 } {
   const el = h(tag, {
-    class: 'inline-flex items-center gap-1.5 text-sm min-h-[1.25rem]',
+    class: 'flex w-fit items-center gap-1.5 text-sm min-h-[1.25rem]',
     role: 'status',
     'aria-live': 'polite',
   }) as HTMLElement & { show: (text: string, tone?: Tone, clearAfterMs?: number) => void };
   let timer: number | undefined;
   el.show = (text, tone = 'info', clearAfterMs = 0) => {
     clearTimeout(timer);
-    el.className = 'inline-flex items-center gap-1.5 text-sm min-h-[1.25rem] ' + toneCls[tone];
+    el.className = 'flex w-fit items-center gap-1.5 text-sm min-h-[1.25rem] ' + toneCls[tone];
     const ic = toneIcon[tone];
     el.replaceChildren(...(text && ic ? [icon(ic, 16)] : []), text);
     if (text) el.animate?.([{ opacity: 0 }, { opacity: 1 }], { duration: 150, easing: 'ease-out' });
@@ -258,161 +298,303 @@ export function emptyState(
   return h(
     'div',
     { class: 'col-span-full flex flex-col items-center text-center gap-3 py-16 px-4 animate-enter' },
-    h('div', { class: 'grid place-items-center w-14 h-14 rounded-2xl bg-slate-800 text-slate-300' }, icon(iconName, 26)),
-    h('h2', { class: 'text-lg font-semibold text-balance' }, title),
-    h('p', { class: cls.muted + ' max-w-sm text-pretty' }, text),
+    h('div', { class: 'grid place-items-center w-14 h-14 rounded-2xl bg-ink/10 text-ink/80' }, icon(iconName, 26)),
+    h('h2', { class: cls.h2 }, title),
+    h('p', { class: 'text-sm text-ink/75 max-w-sm text-pretty' }, text),
     action ?? '',
   );
 }
 
-/** Page chrome (top nav) used by the gallery and admin views. */
-export function page(active: 'gallery' | 'admin', ...content: (Node | string)[]): HTMLElement {
-  const link = (href: string, text: string, key: string) =>
-    h(
-      'a',
-      {
-        href,
-        'aria-current': active === key ? 'page' : false,
-        class:
-          'px-4 py-2 rounded-lg text-sm font-medium transition-colors duration-150 ' +
-          (active === key ? 'bg-brand text-on-brand' : 'text-slate-300 hover:bg-slate-800'),
-      },
-      text,
-    );
-
+/** Page frame of the gallery (guest side, in the design of the event). */
+export function guestPage(...content: (Node | string)[]): HTMLElement {
   return h(
     'div',
-    { class: 'min-h-dvh max-w-6xl mx-auto px-4 pb-[max(4rem,env(safe-area-inset-bottom))]' },
-    h(
-      'header',
-      {
-        class:
-          'flex items-center gap-2 pb-4 pt-[max(1rem,env(safe-area-inset-top))] sticky top-0 ' +
-          'bg-bg/85 backdrop-blur-md z-10',
-      },
-      h('a', { href: '#/', class: 'mr-auto text-lg font-bold tracking-tight' }, 'SnapStation'),
-      link('#/gallery', t('gallery'), 'gallery'),
-      link('#/admin', t('admin'), 'admin'),
-    ),
+    {
+      class:
+        'min-h-dvh max-w-6xl mx-auto px-4 pt-[max(1rem,env(safe-area-inset-top))] ' +
+        'pb-[max(4rem,env(safe-area-inset-bottom))]',
+    },
     h('main', { class: 'animate-fade-in' }, ...content),
   );
 }
 
-/** Admin section identifiers for the sidebar. */
+// ---------------------------------------------------------------------------
+// Admin
+// ---------------------------------------------------------------------------
+
 export type AdminKey =
   | 'dashboard'
   | 'events'
-  | 'general'
-  | 'network'
-  | 'camera'
   | 'capture'
+  | 'design'
   | 'collage'
   | 'chroma'
-  | 'print'
   | 'share'
-  | 'design'
-  | 'kiosk'
-  | 'comfort';
+  | 'print'
+  | 'display'
+  | 'times'
+  | 'network'
+  | 'devices'
+  | 'mail'
+  | 'security'
+  | 'system';
 
-/** Admin layout with a left sidebar menu (responsive: sidebar on desktop,
- *  horizontal scroll row on mobile). */
-export function adminPage(active: AdminKey, ...content: (Node | string)[]): HTMLElement {
-  const groups: { title: string; items: { key: AdminKey; href: string; label: string }[] }[] = [
-    {
-      title: 'Allgemein',
-      items: [
-        { key: 'dashboard', href: '#/admin', label: 'Übersicht' },
-        { key: 'events', href: '#/events', label: 'Events & Export' },
-        { key: 'general', href: '#/general', label: 'Allgemein' },
-        { key: 'network', href: '#/network', label: 'Netzwerk' },
-      ],
-    },
-    {
-      title: 'Aufnahme',
-      items: [
-        { key: 'camera', href: '#/camera', label: 'Kamera' },
-        { key: 'capture', href: '#/capture', label: 'Aufnahme' },
-        { key: 'collage', href: '#/collage', label: 'Collage' },
-        { key: 'chroma', href: '#/chroma', label: 'Chroma-Key' },
-      ],
-    },
-    {
-      title: 'Teilen & Druck',
-      items: [
-        { key: 'print', href: '#/print', label: 'Drucken' },
-        { key: 'share', href: '#/share', label: 'Teilen' },
-      ],
-    },
-    {
-      title: 'Anzeige & Komfort',
-      items: [
-        { key: 'design', href: '#/design', label: 'Design' },
-        { key: 'kiosk', href: '#/kiosk-settings', label: 'Kiosk' },
-        { key: 'comfort', href: '#/settings', label: 'Diashow' },
-      ],
-    },
-  ];
-  // Nav items change instantly (frequent interaction): colour only, ≤150ms.
-  const itemCls = (on: boolean) =>
-    'block px-3 py-2 rounded-lg text-sm font-medium whitespace-nowrap transition-colors duration-150 ' +
-    (on ? 'bg-brand text-on-brand' : 'text-slate-300 hover:bg-slate-800 hover:text-slate-100');
-  const groupTitleCls =
-    'px-3 pt-3 pb-1 text-[11px] font-semibold uppercase tracking-wider text-slate-400 shrink-0';
-  const footerItem =
-    'inline-flex items-center gap-2 text-left px-3 py-2 rounded-lg text-sm text-slate-400 ' +
-    'hover:bg-slate-800 hover:text-slate-200 transition-colors duration-150 whitespace-nowrap';
+interface NavItem {
+  key: AdminKey;
+  href: string;
+  label: string;
+  icon: IconName;
+  /** One line for the tiles on the event page. */
+  hint?: string;
+}
 
-  const sidebar = h(
+/** Belongs to the chosen event – hidden until one is chosen. */
+export const EVENT_NAV: NavItem[] = [
+  { key: 'capture', href: '#/capture', label: 'Aufnahme', icon: 'camera', hint: 'Vorschau, Töne, Looks' },
+  { key: 'design', href: '#/design', label: 'Design', icon: 'palette', hint: 'Farben, Logo, Fotorahmen' },
+  { key: 'collage', href: '#/collage', label: 'Collage', icon: 'grid', hint: 'Mehrere Fotos auf einem Bild' },
+  { key: 'chroma', href: '#/chroma', label: 'Hintergrund', icon: 'scissors', hint: 'Greenscreen austauschen' },
+  { key: 'share', href: '#/share', label: 'Foto aufs Handy', icon: 'phone', hint: 'QR-Code, Gäste-WLAN, AirDrop' },
+  { key: 'print', href: '#/print', label: 'Drucken', icon: 'printer', hint: 'Anzahl, Limit, automatisch' },
+  { key: 'display', href: '#/display', label: 'Gäste-Bildschirm', icon: 'monitor', hint: 'Knöpfe, Diashow, Sprache' },
+  { key: 'times', href: '#/times', label: 'Zeiten', icon: 'clock', hint: 'Alle Timer auf einen Blick' },
+];
+
+/** Belongs to the box, whatever event is running. */
+const BOX_NAV: NavItem[] = [
+  { key: 'network', href: '#/network', label: 'Internet', icon: 'globe' },
+  { key: 'devices', href: '#/devices', label: 'Kamera & Drucker', icon: 'printer' },
+  { key: 'mail', href: '#/mail', label: 'E-Mail-Konto', icon: 'mail' },
+  { key: 'security', href: '#/security', label: 'Bedienung & Schutz', icon: 'lock' },
+  { key: 'system', href: '#/system', label: 'System', icon: 'power' },
+];
+
+/** The event the admin is working on (null = none chosen since the start). */
+let chosen: CurrentEvent['event'] | null = null;
+export function setAdminEvent(current: CurrentEvent | null): void {
+  chosen = current && !current.confirm_needed ? current.event : null;
+}
+export function adminEvent(): CurrentEvent['event'] | null {
+  return chosen;
+}
+
+/** The brand mark: a photo strip whose two photos slide out as an S. */
+export function brandMark(size = 28): SVGSVGElement {
+  const svg = document.createElementNS(SVG_NS, 'svg');
+  svg.setAttribute('viewBox', '11 5 42 54');
+  svg.style.height = `${size / 16}rem`;
+  svg.style.width = 'auto';
+  svg.setAttribute('aria-hidden', 'true');
+  svg.setAttribute('class', 'shrink-0');
+  const part = (tag: string, attrs: Record<string, string>) => {
+    const el = document.createElementNS(SVG_NS, tag);
+    for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v);
+    svg.append(el);
+  };
+  part('path', { d: 'M20 14h31v14.5H20z', fill: '#ffd447' });
+  part('path', { d: 'M13 35.8h31v14.4H13z', fill: '#ff7a8a' });
+  part('path', {
+    d: 'M17 6.5H49.5a1.5 1.5 0 0 1 1.5 1.5V14H20.5V28.25H51V53.5a4 4 0 0 1-4 4H14.5a1.5 1.5 0 0 1-1.5-1.5V50H43.5V35.75H13V10.5a4 4 0 0 1 4-4z',
+    fill: '#f4f1f8',
+  });
+  return svg;
+}
+
+const toastEl = (() => {
+  let el: ReturnType<typeof statusLine> | null = null;
+  return () => {
+    if (!el || !el.isConnected) {
+      el = statusLine();
+      el.dataset.toast = '';
+      document.body.append(el);
+    }
+    return el;
+  };
+})();
+
+/** Short confirmation at the bottom of the admin ("Gespeichert"). */
+export function toast(text: string, tone: Tone = 'success', ms = 2200): void {
+  const el = toastEl();
+  el.show(text, tone, tone === 'error' ? Math.max(ms, 6000) : ms);
+  const base =
+    'house fixed z-[60] left-1/2 -translate-x-1/2 bottom-[calc(max(1rem,env(safe-area-inset-bottom))+var(--osk-h))] ' +
+    'max-md:mb-14 ' +
+    'inline-flex items-center gap-2 rounded-full px-5 py-3 text-sm font-medium empty:hidden max-w-[calc(100vw-2rem)] ' +
+    'shadow-[0_12px_40px_rgb(0_0_0/0.5)] ';
+  el.className = base + toneCls[tone];
+  el.style.background = 'var(--color-slate-700)';
+}
+
+function navLink(it: NavItem, active: AdminKey): HTMLElement {
+  const on = it.key === active;
+  return h(
+    'a',
+    {
+      href: it.href,
+      'aria-current': on ? 'page' : false,
+      class:
+        'flex items-center gap-3 px-3 min-h-11 scroll-mb-24 rounded-xl text-[0.9375rem] font-medium transition-colors duration-150 ' +
+        (on ? 'bg-brand text-on-brand' : 'text-slate-300 hover:bg-slate-800 hover:text-slate-100'),
+    },
+    icon(it.icon, 18),
+    h('span', { class: 'truncate' }, it.label),
+  );
+}
+
+/**
+ * Admin page: sidebar with what belongs to the chosen event and what belongs
+ * to the box, the page itself, and the chosen event named above the settings
+ * and at the bottom right.
+ */
+export function adminPage(active: AdminKey, title: string, intro: string, ...content: (Node | string)[]): HTMLElement {
+  const isEventPage = EVENT_NAV.some((n) => n.key === active);
+  const groupTitle = (...c: (Node | string)[]) =>
+    h('p', { class: 'px-3 pt-5 pb-1.5 text-[0.8125rem] font-medium text-slate-400' }, ...c);
+
+  const eventBlock = chosen
+    ? [
+        groupTitle(
+          'Event ',
+          h('span', { class: 'block font-display text-base font-semibold text-slate-100 break-words' }, chosen.name),
+        ),
+        ...EVENT_NAV.map((n) => navLink(n, active)),
+      ]
+    : [
+        groupTitle('Event'),
+        h(
+          'a',
+          {
+            href: '#/events',
+            class: 'mx-3 text-sm text-slate-300 underline underline-offset-4 decoration-slate-500 hover:text-slate-100',
+          },
+          'Erst ein Event auswählen, dann erscheinen hier seine Einstellungen.',
+        ),
+      ];
+
+  const logout = h(
+    'button',
+    {
+      type: 'button',
+      class:
+        'flex w-full items-center gap-3 px-3 min-h-12 rounded-xl text-[0.9375rem] font-medium bg-slate-800 text-slate-100 ' +
+        'hover:bg-slate-700 transition-colors duration-150',
+      onclick: async () => {
+        await api.logout().catch(() => {});
+        location.hash = '#/';
+      },
+    },
+    icon('monitor', 18),
+    'Zur Fotobox',
+  );
+
+  const nav = h(
+    'nav',
+    { 'aria-label': 'Einstellungen', class: 'flex flex-col' },
+    navLink({ key: 'dashboard', href: '#/admin', label: 'Übersicht', icon: 'home' }, active),
+    navLink({ key: 'events', href: '#/events', label: 'Events', icon: 'calendar' }, active),
+    ...eventBlock,
+    groupTitle('Diese Fotobox'),
+    ...BOX_NAV.map((n) => navLink(n, active)),
+    // Always in reach, also when the menu is longer than the screen.
+    h('div', { class: 'sticky bottom-0 mt-4 py-3 bg-slate-950' }, logout),
+  );
+
+  // Small screens: the menu opens over the page instead of scrolling sideways.
+  const side = h(
     'aside',
     {
+      id: 'admin-menu',
       class:
-        cls.card +
-        ' md:w-60 shrink-0 md:sticky md:top-4 md:h-[calc(100dvh-2rem)] flex md:flex-col gap-2 ' +
-        'overflow-x-auto md:overflow-y-auto md:overflow-x-visible overscroll-contain',
+        'hidden data-open:block fixed inset-0 z-40 bg-slate-950 overflow-y-auto overscroll-contain ' +
+        'px-4 pt-[max(1rem,env(safe-area-inset-top))] ' +
+        'lg:block lg:static lg:z-auto lg:w-64 lg:shrink-0 lg:h-dvh lg:sticky lg:top-0 lg:px-3',
     },
-    h('a', { href: '#/', class: 'text-lg font-bold tracking-tight px-2 py-1 mb-1 shrink-0' }, 'SnapStation'),
-    h(
-      'nav',
-      { class: 'flex md:flex-col gap-1', 'aria-label': 'Admin-Bereiche' },
-      ...groups.flatMap((g) => [
-        h('div', { class: groupTitleCls }, g.title),
-        ...g.items.map((it) =>
-          h(
-            'a',
-            { href: it.href, class: itemCls(active === it.key), 'aria-current': active === it.key ? 'page' : false },
-            it.label,
-          ),
-        ),
-      ]),
-    ),
     h(
       'div',
-      { class: 'flex md:flex-col gap-1 md:mt-auto shrink-0 md:border-t md:border-slate-800 md:pt-2' },
-      h('a', { href: '#/', class: footerItem }, icon('monitor', 16), 'Zur Kiosk-Ansicht'),
+      { class: 'flex items-center justify-between gap-2 px-3 pb-4' },
+      h('span', { class: 'flex items-center gap-2.5 font-display text-xl font-bold' }, brandMark(28), 'SnapStation'),
       h(
         'button',
-        {
-          class: footerItem,
-          onclick: async () => {
-            await api.logout().catch(() => {});
-            location.hash = '#/';
-          },
-        },
-        icon('logout', 16),
-        'Abmelden',
+        { type: 'button', class: 'lg:hidden ' + cls.ghost + ' px-3', 'aria-label': 'Menü schließen', onclick: () => toggle(false) },
+        icon('close', 20),
       ),
     ),
+    nav,
   );
+  // Entries further down would otherwise hide behind the pinned button.
+  requestAnimationFrame(() => {
+    const on = side.querySelector<HTMLElement>('[aria-current]');
+    if (on && on.offsetTop + on.offsetHeight + 96 > side.clientHeight) side.scrollTop = on.offsetTop;
+  });
+  const menuBtn = h(
+    'button',
+    {
+      type: 'button',
+      class: 'lg:hidden ' + cls.ghost + ' px-3',
+      'aria-label': 'Menü öffnen',
+      'aria-controls': 'admin-menu',
+      'aria-expanded': 'false',
+      onclick: () => toggle(true),
+    },
+    icon('menu', 22),
+  );
+  const toggle = (open: boolean) => {
+    if (open) side.setAttribute('data-open', '');
+    else side.removeAttribute('data-open');
+    menuBtn.setAttribute('aria-expanded', String(open));
+    (open ? (side.querySelector('button') as HTMLElement) : menuBtn).focus();
+  };
+
+  // Which event am I changing? Always in view, bottom right.
+  const badge = chosen
+    ? h(
+        'a',
+        {
+          href: '#/events',
+          class:
+            'fixed z-30 right-[max(1rem,env(safe-area-inset-right))] ' +
+            'bottom-[calc(max(1rem,env(safe-area-inset-bottom))+var(--osk-h))] hidden sm:flex items-center gap-2 max-w-[min(20rem,calc(100vw-2rem))] lg:max-w-[11.5rem] 2xl:max-w-xs ' +
+            'rounded-full bg-slate-700 text-slate-100 pl-3 pr-4 min-h-11 text-sm shadow-[0_8px_30px_rgb(0_0_0/0.45)] ' +
+            'hover:bg-slate-600 transition-colors duration-150',
+          'aria-label': `Gewähltes Event: ${chosen.name}. Event wechseln`,
+        },
+        icon('calendar', 16),
+        h('span', { class: 'truncate font-medium' }, chosen.name),
+      )
+    : '';
 
   return h(
     'div',
-    {
-      class:
-        'min-h-dvh max-w-6xl mx-auto px-4 pb-4 pt-[max(1rem,env(safe-area-inset-top))] ' +
-        'flex flex-col md:flex-row gap-4',
-    },
-    sidebar,
-    // Route change inside the admin: a short fade, no travel (frequent).
-    h('main', { class: 'flex-1 min-w-0 pb-12 animate-fade-in' }, ...content),
+    { class: 'house min-h-dvh lg:flex' },
+    side,
+    h(
+      'main',
+      {
+        class:
+          'flex-1 min-w-0 max-w-4xl lg:max-w-[52rem] 2xl:max-w-4xl px-4 sm:px-6 lg:px-10 pt-[max(1rem,env(safe-area-inset-top))] lg:pt-8 ' +
+          'pb-[calc(7rem+var(--osk-h))] animate-fade-in',
+      },
+      h(
+        'header',
+        { class: 'mb-6 flex items-start gap-3' },
+        menuBtn,
+        h(
+          'div',
+          { class: 'min-w-0 flex-1' },
+          isEventPage && chosen
+            ? h(
+                'p',
+                { class: 'flex flex-wrap items-baseline gap-x-3 text-sm text-slate-400' },
+                h('span', { class: 'break-words' }, `Nur für „${chosen.name}“`),
+                h('a', { href: '#/events', class: 'underline underline-offset-4 hover:text-slate-100' }, 'Event wechseln'),
+              )
+            : '',
+          h('h1', { class: cls.h1 }, title),
+          intro ? h('p', { class: 'mt-1.5 text-slate-300 text-pretty max-w-2xl' }, intro) : '',
+        ),
+      ),
+      h('div', { class: 'space-y-5' }, ...content),
+    ),
+    badge,
   );
 }

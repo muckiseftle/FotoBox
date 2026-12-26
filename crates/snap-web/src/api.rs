@@ -31,6 +31,16 @@ pub async fn status(State(st): State<AppState>) -> Json<Value> {
     let setup_complete = settings::is_setup_complete(&st.db).await.unwrap_or(false);
     let event_name = event.map(|e| e.name).unwrap_or_default();
 
+    // A hanging print system must not hang the dashboard.
+    let printers = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        st.printer.list_printers(),
+    )
+    .await
+    .ok()
+    .and_then(Result::ok)
+    .map_or(0, |p| p.len());
+
     Json(json!({
         "version": snap_core::VERSION,
         "setup_complete": setup_complete,
@@ -40,8 +50,7 @@ pub async fn status(State(st): State<AppState>) -> Json<Value> {
             "state": camera_state,
         },
         "photo_count": photo_count,
-        // TODO(Phase 3): include detected CUPS printers + their status here.
-        "printers": Value::Array(vec![]),
+        "printer_count": printers,
     }))
 }
 
@@ -62,13 +71,26 @@ pub async fn list_photos(
     Ok(Json(Photo::list_event(&st.db, ev.id, limit, offset).await?))
 }
 
+#[derive(Deserialize, Default)]
+pub struct CaptureReq {
+    /// Look chosen by the guest (only when the admin allows choosing).
+    look: Option<String>,
+    /// One shot of a collage: no frame, no print, no phone pairing – those
+    /// apply to the finished collage.
+    #[serde(default)]
+    collage: bool,
+}
+
 /// Trigger the shutter, store the original + thumbnail, index it in the DB.
-/// When chroma-key is enabled and a background is selected, the stored image is
-/// the composited result.
-pub async fn capture(State(st): State<AppState>) -> Result<Json<Photo>, ApiError> {
+/// The stored image already carries the event's background, look and frame.
+pub async fn capture(
+    State(st): State<AppState>,
+    req: Option<Json<CaptureReq>>,
+) -> Result<Json<Photo>, ApiError> {
+    let req = req.map(|Json(r)| r).unwrap_or_default();
     let shot = st.camera.capture().await?;
 
-    let jpeg = render_capture(&st, shot.jpeg).await?;
+    let (jpeg, width, height) = render_capture(&st, shot, &req).await?;
 
     // Organize files on disk by year/month.
     let rel_dir = Local::now().format("%Y/%m").to_string();
@@ -96,13 +118,16 @@ pub async fn capture(State(st): State<AppState>) -> Result<Json<Photo>, ApiError
             session_id: Some(event.id),
             original_path: orig_rel,
             thumb_path: Some(thumb_rel),
-            width: Some(shot.width as i64),
-            height: Some(shot.height as i64),
+            width: Some(i64::from(width)),
+            height: Some(i64::from(height)),
             kind: "single".to_string(),
         },
     )
     .await?;
 
+    if req.collage {
+        return Ok(Json(photo));
+    }
     // Auto-print if enabled (best-effort; does not block the capture response
     // on a slow/faulty printer beyond the submit).
     crate::print::maybe_autoprint(&st, &photo).await;
@@ -111,23 +136,59 @@ pub async fn capture(State(st): State<AppState>) -> Result<Json<Photo>, ApiError
     Ok(Json(photo))
 }
 
-/// Apply chroma-key compositing to a freshly captured frame when enabled.
-async fn render_capture(st: &AppState, jpeg: Vec<u8>) -> Result<Vec<u8>, ApiError> {
+/// Apply the event's background (chroma key), look and frame to a fresh shot.
+/// Without any of them the camera's own JPEG is kept untouched.
+async fn render_capture(
+    st: &AppState,
+    shot: snap_camera::CaptureResult,
+    req: &CaptureReq,
+) -> Result<(Vec<u8>, u32, u32), ApiError> {
+    use settings::keys;
     let key = crate::chroma::load_chroma(st).await?;
-    if !key.enabled {
-        return Ok(jpeg);
-    }
-    let Some(background) = crate::chroma::load_selected_background(st).await? else {
-        return Ok(jpeg);
+    let background = if key.enabled {
+        crate::chroma::load_selected_background(st).await?
+    } else {
+        None
     };
-    let out =
-        tokio::task::spawn_blocking(move || -> Result<Vec<u8>, snap_imaging::ImagingError> {
-            let fg = snap_imaging::decode(&jpeg)?.to_rgb8();
-            let composed = snap_imaging::composite(&fg, &background, &key);
-            snap_imaging::encode_jpeg(&image::DynamicImage::ImageRgb8(composed), 90)
-        })
-        .await
-        .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))??;
+    let chosen = if crate::options::flag(st, keys::FILTER_CHOICE).await? {
+        req.look.clone()
+    } else {
+        None
+    };
+    let look = match chosen {
+        Some(l) => snap_imaging::Look::parse(&l),
+        None => snap_imaging::Look::parse(&crate::options::text(st, keys::PHOTO_FILTER).await?),
+    };
+    let frame = if req.collage {
+        None
+    } else {
+        crate::branding::frame_bytes(st).await?
+    };
+    if background.is_none() && look.is_none() && frame.is_none() {
+        return Ok((shot.jpeg, shot.width, shot.height));
+    }
+    let out = tokio::task::spawn_blocking(
+        move || -> Result<(Vec<u8>, u32, u32), snap_imaging::ImagingError> {
+            let mut img = snap_imaging::decode(&shot.jpeg)?.to_rgb8();
+            if let Some(bg) = background {
+                img = snap_imaging::composite(&img, &bg, &key);
+            }
+            if let Some(look) = look {
+                snap_imaging::apply_look(&mut img, look);
+            }
+            let mut img = image::DynamicImage::ImageRgb8(img);
+            if let Some(frame) = frame {
+                img = snap_imaging::apply_frame(&img, &snap_imaging::decode(&frame)?);
+            }
+            Ok((
+                snap_imaging::encode_jpeg(&img, 92)?,
+                img.width(),
+                img.height(),
+            ))
+        },
+    )
+    .await
+    .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))??;
     Ok(out)
 }
 
@@ -137,11 +198,8 @@ pub async fn delete_photo(
     State(st): State<AppState>,
     Path(token): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
-    let gallery =
-        settings::get_or(&st.db, settings::keys::ALLOW_DELETE_GALLERY, "false").await? == "true";
-    let after = settings::get_or(&st.db, settings::keys::ALLOW_DELETE_AFTER_CAPTURE, "false")
-        .await?
-        == "true";
+    let gallery = crate::options::flag(&st, settings::keys::ALLOW_DELETE_GALLERY).await?;
+    let after = crate::options::flag(&st, settings::keys::ALLOW_DELETE_AFTER_CAPTURE).await?;
     if !gallery && !after {
         return Err(ApiError::new(
             StatusCode::FORBIDDEN,
@@ -214,11 +272,11 @@ pub async fn setup_submit(
     Json(form): Json<SetupForm>,
 ) -> Result<Json<Value>, ApiError> {
     // First-run setup is open exactly once. Afterwards the password is changed
-    // under "Allgemein" (needs the current one), events under "Events".
+    // under "Bedienung & Sicherheit" (needs the current one), events under "Events".
     if settings::is_setup_complete(&st.db).await? {
         return Err(ApiError::new(
             StatusCode::FORBIDDEN,
-            "Bereits eingerichtet — das Passwort lässt sich unter Allgemein ändern.",
+            "Bereits eingerichtet — das Passwort lässt sich unter „Bedienung & Sicherheit“ ändern.",
         ));
     }
     if form.admin_password.len() < 6 {

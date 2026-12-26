@@ -59,16 +59,25 @@ pub fn decode(bytes: &[u8]) -> Result<DynamicImage> {
     Ok(img)
 }
 
-/// Compose several shots into a single collage on a white background.
+/// Compose several shots into a single collage on coloured photo paper.
 ///
 /// Images fill `cols`×`rows` cells (cropped to each cell's 4:3 aspect). Extra
-/// shots beyond `cols*rows` are ignored; missing cells stay white.
-pub fn compose_collage(shots: &[DynamicImage], cols: u32, rows: u32) -> DynamicImage {
+/// shots beyond `cols*rows` are ignored; missing cells stay empty. The cells
+/// keep the shots' resolution (within print-sensible bounds).
+pub fn compose_collage(
+    shots: &[DynamicImage],
+    cols: u32,
+    rows: u32,
+    paper: [u8; 3],
+) -> DynamicImage {
     use image::{imageops, Rgb, RgbImage};
-    let (cell_w, cell_h, gap) = (640u32, 480u32, 24u32);
+    let native = shots.iter().map(|s| s.width()).min().unwrap_or(640);
+    let cell_w = native.clamp(640, 1280);
+    let cell_h = cell_w * 3 / 4;
+    let gap = cell_w * 3 / 80;
     let w = cols * cell_w + gap * (cols + 1);
     let h = rows * cell_h + gap * (rows + 1);
-    let mut canvas = RgbImage::from_pixel(w, h, Rgb([255, 255, 255]));
+    let mut canvas = RgbImage::from_pixel(w, h, Rgb(paper));
     for (i, shot) in shots.iter().enumerate().take((cols * rows) as usize) {
         let i = i as u32;
         let (cx, cy) = (i % cols, i / cols);
@@ -80,6 +89,70 @@ pub fn compose_collage(shots: &[DynamicImage], cols: u32, rows: u32) -> DynamicI
         imageops::overlay(&mut canvas, &cell, x, y);
     }
     DynamicImage::ImageRgb8(canvas)
+}
+
+/// A look applied to the finished photo.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Look {
+    BlackWhite,
+    Sepia,
+    Warm,
+    Cool,
+}
+
+impl Look {
+    /// From the settings value; `None` for "none" and unknown names.
+    pub fn parse(name: &str) -> Option<Self> {
+        match name {
+            "bw" => Some(Self::BlackWhite),
+            "sepia" => Some(Self::Sepia),
+            "warm" => Some(Self::Warm),
+            "cool" => Some(Self::Cool),
+            _ => None,
+        }
+    }
+}
+
+/// Apply a look in place. The kiosk previews the same looks with an SVG colour
+/// matrix (`frontend/src/looks.ts`) – keep both in step.
+pub fn apply_look(img: &mut image::RgbImage, look: Look) {
+    use rayon::prelude::*;
+    let m: [[f32; 3]; 3] = match look {
+        Look::BlackWhite => [[0.33, 0.6, 0.12]; 3],
+        Look::Sepia => [
+            [0.393, 0.769, 0.189],
+            [0.349, 0.686, 0.168],
+            [0.272, 0.534, 0.131],
+        ],
+        Look::Warm => [[1.08, 0.04, 0.0], [0.02, 1.0, 0.0], [0.0, 0.04, 0.84]],
+        Look::Cool => [[0.88, 0.04, 0.0], [0.0, 1.0, 0.03], [0.0, 0.06, 1.06]],
+    };
+    let raw: &mut [u8] = img;
+    raw.par_chunks_mut(3).for_each(|p| {
+        let v = [f32::from(p[0]), f32::from(p[1]), f32::from(p[2])];
+        for (c, row) in m.iter().enumerate() {
+            let x = row[0] * v[0] + row[1] * v[1] + row[2] * v[2];
+            p[c] = x.round().clamp(0.0, 255.0) as u8;
+        }
+    });
+}
+
+/// Lay a transparent frame over a photo. The photo is cropped to the frame's
+/// aspect ratio, so neither photo nor frame is ever distorted.
+pub fn apply_frame(photo: &DynamicImage, frame: &DynamicImage) -> DynamicImage {
+    use image::imageops::{self, FilterType};
+    let (pw, ph) = (photo.width().max(1), photo.height().max(1));
+    let (fw, fh) = (frame.width().max(1), frame.height().max(1));
+    let aspect = f64::from(fw) / f64::from(fh);
+    let (w, h) = if f64::from(pw) / f64::from(ph) > aspect {
+        (((f64::from(ph) * aspect).round() as u32).clamp(1, pw), ph)
+    } else {
+        (pw, ((f64::from(pw) / aspect).round() as u32).clamp(1, ph))
+    };
+    let mut out = photo.crop_imm((pw - w) / 2, (ph - h) / 2, w, h).to_rgba8();
+    let over = frame.resize_exact(w, h, FilterType::Triangle).to_rgba8();
+    imageops::overlay(&mut out, &over, 0, 0);
+    DynamicImage::ImageRgb8(DynamicImage::ImageRgba8(out).to_rgb8())
 }
 
 /// Encode an image as JPEG at the given quality (0–100).
@@ -128,5 +201,38 @@ mod tests {
         let dims = decode(&thumb).unwrap();
         assert!(dims.width() <= 480 && dims.height() <= 480);
         assert!(dims.width() > 0 && dims.height() > 0);
+    }
+
+    #[test]
+    fn frame_crops_the_photo_instead_of_stretching() {
+        let photo = DynamicImage::ImageRgb8(RgbImage::from_pixel(1600, 900, image::Rgb([9, 9, 9])));
+        // 4:3 frame: opaque bar at the bottom, transparent above.
+        let frame = DynamicImage::ImageRgba8(image::RgbaImage::from_fn(400, 300, |_, y| {
+            if y >= 250 {
+                image::Rgba([200, 0, 0, 255])
+            } else {
+                image::Rgba([0, 0, 0, 0])
+            }
+        }));
+        let out = apply_frame(&photo, &frame).to_rgb8();
+        assert_eq!(out.dimensions(), (1200, 900));
+        assert_eq!(out.get_pixel(600, 100).0, [9, 9, 9]);
+        assert_eq!(out.get_pixel(600, 880).0, [200, 0, 0]);
+    }
+
+    #[test]
+    fn looks_change_colours() {
+        let mut img = RgbImage::from_pixel(2, 2, image::Rgb([200, 100, 50]));
+        apply_look(&mut img, Look::BlackWhite);
+        let p = img.get_pixel(0, 0).0;
+        assert!(p[0] == p[1] && p[1] == p[2] && p[0] > 0);
+        assert_eq!(Look::parse("none"), None);
+    }
+
+    #[test]
+    fn collage_keeps_resolution() {
+        let shot = DynamicImage::ImageRgb8(RgbImage::new(1920, 1080));
+        let c = compose_collage(&[shot.clone(), shot], 1, 2, [255, 255, 255]);
+        assert_eq!(c.width(), 1280 + 2 * 48);
     }
 }

@@ -14,8 +14,9 @@ use crate::error::ApiError;
 use crate::state::AppState;
 use crate::zipstore::{DosTime, ZipStore};
 use axum::body::Body;
-use axum::extract::{Path, State};
-use axum::http::{header, StatusCode};
+use axum::extract::{Path, Request, State};
+use axum::http::{header, Method, StatusCode};
+use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use bytes::Bytes;
@@ -74,7 +75,9 @@ pub async fn active(st: &AppState) -> Result<Event, ApiError> {
             } else {
                 name
             };
-            Event::create(&st.db, &name).await?
+            let ev = Event::create(&st.db, &name).await?;
+            settings::adopt_global(&st.db, &ev.ulid).await?;
+            ev
         }
     };
     Event::adopt_orphans(&st.db, ev.id).await?;
@@ -82,10 +85,55 @@ pub async fn active(st: &AppState) -> Result<Event, ApiError> {
     Ok(ev)
 }
 
+/// Switch everything to `ev`: its design and settings apply from the next
+/// request on (see `snap_core::settings`); the WiFi card follows if needed.
 async fn make_active(st: &AppState, ev: &Event) -> Result<(), ApiError> {
+    let radio = || async {
+        let mut v = Vec::new();
+        for k in [
+            keys::HOTSPOT_ENABLED,
+            keys::HOTSPOT_SSID,
+            keys::HOTSPOT_PASSWORD,
+            keys::AIRDROP_ENABLED,
+            keys::AIRDROP_NAME,
+        ] {
+            v.push(settings::get(&st.db, k).await?);
+        }
+        Ok::<_, ApiError>(v)
+    };
+    let before = radio().await?;
     settings::set(&st.db, keys::ACTIVE_EVENT, &ev.ulid).await?;
     settings::set(&st.db, keys::EVENT_NAME, &ev.name).await?;
+    if radio().await? != before {
+        crate::hotspot::push_helper_config(st).await?;
+        crate::airdrop::settings_changed();
+    }
     Ok(())
+}
+
+/// Admin pages send the event they were opened for (`X-Event`). If another
+/// event became active meanwhile, a change must not land in the wrong one.
+pub async fn guard_event(State(st): State<AppState>, req: Request, next: Next) -> Response {
+    let wanted = req
+        .headers()
+        .get("x-event")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string);
+    if let Some(wanted) = wanted {
+        let safe = matches!(*req.method(), Method::GET | Method::HEAD);
+        let active = settings::get(&st.db, keys::ACTIVE_EVENT)
+            .await
+            .ok()
+            .flatten();
+        if !safe && active.is_some_and(|a| a != wanted) {
+            return ApiError::new(
+                StatusCode::CONFLICT,
+                "Inzwischen läuft ein anderes Event – bitte die Seite neu laden.",
+            )
+            .into_response();
+        }
+    }
+    next.run(req).await
 }
 
 async fn confirm(st: &AppState) -> Result<(), ApiError> {
@@ -105,7 +153,11 @@ pub async fn start_first(st: &AppState, name: &str) -> Result<(), ApiError> {
             Event::rename(&st.db, ev.id, &name).await?;
             Event::by_ulid(&st.db, &ev.ulid).await?
         }
-        None => Event::create(&st.db, &name).await?,
+        None => {
+            let ev = Event::create(&st.db, &name).await?;
+            settings::adopt_global(&st.db, &ev.ulid).await?;
+            ev
+        }
     };
     Event::adopt_orphans(&st.db, ev.id).await?;
     make_active(st, &ev).await?;
@@ -135,7 +187,14 @@ pub async fn current(State(st): State<AppState>) -> Result<Json<Value>, ApiError
 
 pub async fn list(_admin: AdminAuth, State(st): State<AppState>) -> Result<Json<Value>, ApiError> {
     let active = active(&st).await?;
-    let events = Event::list(&st.db).await?;
+    let mut events = Vec::new();
+    for ev in Event::list(&st.db).await? {
+        let (primary, background) = crate::branding::colours_of(&st, &ev.ulid).await;
+        let mut v = serde_json::to_value(&ev).unwrap_or_default();
+        v["primary"] = json!(primary);
+        v["background"] = json!(background);
+        events.push(v);
+    }
     Ok(Json(json!({
         "active": active.ulid,
         "prompt": prompt_enabled(&st).await?,
@@ -148,17 +207,46 @@ pub struct NewEvent {
     name: String,
 }
 
+#[derive(Deserialize)]
+pub struct CreateEvent {
+    name: String,
+    /// Take design and settings from this event (empty = start fresh).
+    #[serde(default)]
+    copy_from: String,
+}
+
 /// Create an event and switch to it.
 pub async fn create(
     _admin: AdminAuth,
     State(st): State<AppState>,
-    Json(req): Json<NewEvent>,
+    Json(req): Json<CreateEvent>,
 ) -> Result<Json<Value>, ApiError> {
     let name = valid_name(&req.name)?;
+    let source = match req.copy_from.as_str() {
+        "" => None,
+        ulid => Some(Event::by_ulid(&st.db, ulid).await?),
+    };
     let ev = Event::create(&st.db, &name).await?;
+    if let Some(source) = source {
+        settings::event_copy(&st.db, &source.ulid, &ev.ulid).await?;
+        // The title on screen usually names the old party; start with the
+        // new event's name (the default when no title is set).
+        clear_title(&st, &ev.ulid).await?;
+    }
     make_active(&st, &ev).await?;
     confirm(&st).await?;
     Ok(Json(json!({ "ok": true, "ulid": ev.ulid })))
+}
+
+async fn clear_title(st: &AppState, ulid: &str) -> Result<(), ApiError> {
+    if let Some(raw) = settings::event_get(&st.db, ulid, keys::THEME).await? {
+        if let Ok(mut theme) = serde_json::from_str::<Value>(&raw) {
+            theme["title"] = json!("");
+            theme["subtitle"] = json!("");
+            settings::event_set(&st.db, ulid, keys::THEME, &theme.to_string()).await?;
+        }
+    }
+    Ok(())
 }
 
 /// Switch to an existing event (also confirms it for this start).
@@ -210,7 +298,9 @@ pub async fn delete(
             "Das laufende Event kann nicht gelöscht werden – erst ein anderes wählen.",
         ));
     }
+    let design = crate::branding::files_of(&st, &ev.ulid).await;
     let photos = Event::delete(&st.db, ev.id).await?;
+    crate::branding::clean_up(&st, design).await;
     for p in &photos {
         let _ = tokio::fs::remove_file(st.config.photos_dir.join(&p.original_path)).await;
         if let Some(t) = &p.thumb_path {
@@ -284,13 +374,23 @@ struct Item {
     when: DosTime,
 }
 
+/// Which photos of an event go into a ZIP.
+pub enum Zip {
+    All,
+    Only(std::collections::HashSet<String>),
+}
+
 /// Archive entries in the order the photos were taken.
-async fn items(st: &AppState, ev: &Event) -> Result<(String, Vec<Item>), ApiError> {
+async fn items(st: &AppState, ev: &Event, which: &Zip) -> Result<(String, Vec<Item>), ApiError> {
     let folder = slug(&ev.name);
     let photos = Photo::all_of_event(&st.db, ev.id).await?;
     let items = photos
         .iter()
         .enumerate()
+        .filter(|(_, p)| match which {
+            Zip::All => true,
+            Zip::Only(tokens) => tokens.contains(&p.token),
+        })
         .map(|(i, p)| {
             let t = taken_at(p);
             let kind = match p.kind.as_str() {
@@ -346,15 +446,38 @@ impl Write for ChannelWriter {
     }
 }
 
-/// `GET /api/events/{ulid}/export.zip`: all photos of an event as one ZIP,
-/// streamed while it is written (no temporary file, no waiting).
+/// `GET /api/events/{ulid}/export.zip`: all photos of an event as one ZIP.
 pub async fn download(
     _admin: AdminAuth,
     State(st): State<AppState>,
     Path(ulid): Path<String>,
 ) -> Result<Response, ApiError> {
     let ev = Event::by_ulid(&st.db, &ulid).await?;
-    let (folder, items) = items(&st, &ev).await?;
+    zip_response(&st, &ev, Zip::All).await
+}
+
+/// Exact size of the archive, so phones can show progress. `None` when a
+/// photo is missing or the archive needs ZIP64 records.
+async fn zip_size(items: &[Item]) -> Option<u64> {
+    let mut total = 22;
+    for it in items {
+        let len = tokio::fs::metadata(&it.path).await.ok()?.len();
+        total += len + 30 + 46 + 2 * it.name.len() as u64;
+    }
+    (total < u64::from(u32::MAX) && items.len() < 0xFFFF).then_some(total)
+}
+
+/// Stream photos as one ZIP while it is written (no temporary file, no
+/// waiting).
+pub async fn zip_response(st: &AppState, ev: &Event, which: Zip) -> Result<Response, ApiError> {
+    let (folder, items) = items(st, ev, &which).await?;
+    if items.is_empty() {
+        return Err(ApiError::new(
+            StatusCode::NOT_FOUND,
+            "Keine Fotos gefunden.",
+        ));
+    }
+    let size = zip_size(&items).await;
     let (tx, mut rx) = tokio::sync::mpsc::channel::<std::io::Result<Bytes>>(8);
     tokio::task::spawn_blocking(move || {
         let err_tx = tx.clone();
@@ -364,9 +487,12 @@ pub async fn download(
         });
         let result = (|| -> std::io::Result<()> {
             for it in &items {
-                // A photo deleted meanwhile is simply left out.
-                if let Ok(data) = std::fs::read(&it.path) {
-                    zip.add(&it.name, &data, it.when)?;
+                match std::fs::read(&it.path) {
+                    Ok(data) => zip.add(&it.name, &data, it.when)?,
+                    // A photo deleted meanwhile is left out – unless the size
+                    // was already promised; then the download has to fail.
+                    Err(e) if size.is_some() => return Err(e),
+                    Err(_) => {}
                 }
             }
             zip.finish()?.flush()
@@ -384,7 +510,7 @@ pub async fn download(
         "attachment; filename=\"{folder}_{}.zip\"",
         Local::now().format("%Y-%m-%d")
     );
-    Ok((
+    let mut res = (
         [
             (header::CONTENT_TYPE, "application/zip".to_string()),
             (header::CONTENT_DISPOSITION, disposition),
@@ -392,7 +518,12 @@ pub async fn download(
         ],
         Body::from_stream(body),
     )
-        .into_response())
+        .into_response();
+    if let Some(size) = size {
+        res.headers_mut()
+            .insert(header::CONTENT_LENGTH, size.into());
+    }
+    Ok(res)
 }
 
 /// Progress of the running / last export onto a drive.
@@ -448,7 +579,7 @@ pub async fn export_to_drive(
     let mount = drives::mount(&req.device)
         .await
         .map_err(ApiError::bad_request)?;
-    let (folder, items) = items(&st, &ev).await?;
+    let (folder, items) = items(&st, &ev, &Zip::All).await?;
     if items.is_empty() {
         return Err(ApiError::bad_request("Dieses Event hat noch keine Fotos."));
     }

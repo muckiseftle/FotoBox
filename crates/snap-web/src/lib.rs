@@ -9,17 +9,19 @@ mod branding;
 mod camera;
 mod chroma;
 mod collage;
-mod comfort;
 mod drives;
 mod error;
 mod events;
+mod export_link;
 mod hotspot;
-mod kiosk;
 mod network;
+mod options;
+mod pages;
 mod print;
 mod share;
 mod state;
 mod stream;
+mod system;
 mod update;
 mod wifi;
 mod zipstore;
@@ -84,14 +86,15 @@ pub fn router(state: AppState) -> Router {
         .route("/status", get(api::status))
         .route("/camera", get(camera::get_camera).post(camera::set_camera))
         .route("/camera/detect", post(camera::detect_camera))
-        .route("/kiosk", get(kiosk::get_kiosk).post(kiosk::set_kiosk))
+        .route(
+            "/options",
+            get(options::get_options).put(options::put_options),
+        )
+        .route("/system", get(system::get_system))
+        .route("/system/power", post(system::power))
         .route(
             "/network",
             get(network::get_network).post(network::set_network),
-        )
-        .route(
-            "/collage",
-            get(collage::get_collage).post(collage::set_collage),
         )
         .route("/collage/compose", post(collage::compose))
         .route("/photos", get(api::list_photos))
@@ -106,10 +109,6 @@ pub fn router(state: AppState) -> Router {
         .route("/printers", get(print::printers))
         .route("/print", post(print::print_photo))
         .route("/print/jobs", get(print::jobs))
-        .route(
-            "/print/settings",
-            get(print::get_settings).post(print::set_settings),
-        )
         .route(
             "/backgrounds",
             get(chroma::list_backgrounds).post(chroma::upload_background),
@@ -138,11 +137,9 @@ pub fn router(state: AppState) -> Router {
             get(share::get_email_settings).post(share::set_email_settings),
         )
         .route("/theme", get(branding::get_theme).put(branding::put_theme))
-        .route("/branding/logo", post(branding::upload_logo))
-        .route("/branding/kiosk-bg", post(branding::upload_kiosk_bg))
         .route(
-            "/comfort",
-            get(comfort::get_comfort).post(comfort::set_comfort),
+            "/branding/{slot}",
+            post(branding::upload).delete(branding::remove),
         )
         .route("/events", get(events::list).post(events::create))
         .route("/events/current", get(events::current))
@@ -156,6 +153,12 @@ pub fn router(state: AppState) -> Router {
         .route("/events/{ulid}/activate", post(events::activate))
         .route("/events/{ulid}/export", post(events::export_to_drive))
         .route("/events/{ulid}/export.zip", get(events::download))
+        .route(
+            "/events/{ulid}/link",
+            get(export_link::status)
+                .post(export_link::open)
+                .delete(export_link::close),
+        )
         .route("/drives", get(events::list_drives))
         .route("/drives/eject", post(events::eject_drive))
         .route("/admin/password", post(api::change_password))
@@ -166,6 +169,11 @@ pub fn router(state: AppState) -> Router {
         .route("/network/roles", post(wifi::set_roles))
         .route("/update/check", get(update::check))
         .route("/update/apply", post(update::apply))
+        // An admin page still open for another event must not change this one.
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            events::guard_event,
+        ))
         // Allow image uploads (backgrounds, logos) larger than the 2 MB default.
         .layer(axum::extract::DefaultBodyLimit::max(25 * 1024 * 1024));
 
@@ -174,8 +182,12 @@ pub fn router(state: AppState) -> Router {
         .route("/p/{token}", get(api::photo_file))
         .route("/p/{token}/thumb", get(api::thumb_file))
         .route("/bg/{ulid}", get(chroma::background_file))
-        .route("/branding/logo", get(branding::logo_file))
-        .route("/branding/kiosk-bg", get(branding::kiosk_bg_file))
+        .route("/branding/{file}", get(branding::file))
+        .route("/e/{token}", get(export_link::page))
+        .route(
+            "/e/{token}/fotos.zip",
+            get(export_link::zip_all).post(export_link::zip_some),
+        )
         .route("/d/{token}", get(share::download_page))
         .route("/portal", get(hotspot::portal_page))
         .route("/portal/latest", get(hotspot::portal_latest))

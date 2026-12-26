@@ -1,9 +1,43 @@
-import { api } from './api';
-
 export type Lang = 'de' | 'en';
 
 const dict: Record<Lang, Record<string, string>> = {
   de: {
+    email: 'Per E-Mail',
+    emailTitle: 'Foto per E-Mail',
+    emailHint: 'Wir schicken dir das Foto einmal zu. Die Adresse wird nicht weitergegeben.',
+    emailPlaceholder: 'deine@adresse.de',
+    emailSend: 'Senden',
+    emailSending: 'Wird gesendet …',
+    emailSent: 'Ist unterwegs!',
+    emailFailed: 'Das hat gerade nicht geklappt.',
+    cameraMissing: 'Die Kamera ist gerade nicht da',
+    cameraMissingText: 'Sobald sie wieder verbunden ist, geht es hier weiter.',
+    next: 'Nächstes Foto',
+    previous: 'Voriges Foto',
+    fewer: 'Weniger',
+    more: 'Mehr',
+    lookAt: 'Schau in die Kamera',
+    startText: 'Tippen für dein Foto',
+    timer: 'Timer',
+    seconds: '{n} s',
+    look: 'Look',
+    look_none: 'Farbe',
+    look_bw: 'Schwarz-Weiß',
+    look_sepia: 'Sepia',
+    look_warm: 'Warm',
+    look_cool: 'Kühl',
+    yourPhoto: 'Dein Foto',
+    yourCollage: 'Deine Collage',
+    again: 'Neues Foto',
+    deleteAsk: 'Wirklich löschen?',
+    copies: 'Anzahl',
+    collage: 'Collage',
+    lastPhotos: 'Fotos ansehen',
+    slideHint: 'Tippen und Foto machen',
+    deleteFailed: 'Löschen hat nicht geklappt',
+    openPhoto: 'Foto {n} öffnen',
+    photoOne: '1 Foto',
+    cancel: 'Abbrechen',
     gallery: 'Galerie',
     admin: 'Admin',
     home: 'Start',
@@ -22,7 +56,7 @@ const dict: Record<Lang, Record<string, string>> = {
     nextPhotoCode: 'Verbunden? Weiter zum Foto-Code',
     wifi3Manual: 'Dann „Weiter zum Foto-Code“ tippen',
     shareOffline: 'Download per QR-Code gerade nicht möglich',
-    shareOfflineHint: 'Die Fotobox ist in keinem Netzwerk. Admin → Netzwerk: WLAN verbinden oder Gäste-WLAN einschalten.',
+    shareOfflineHint: 'Die Fotobox ist in keinem Netzwerk. Im Admin unter „Internet“ ein WLAN verbinden oder unter „Foto aufs Handy“ das Gäste-WLAN einschalten.',
     backIn: 'Zurück zur Kamera in {n} s',
     savePhoto: 'Foto speichern',
     wifiTitle: 'Foto aufs Handy',
@@ -68,6 +102,42 @@ const dict: Record<Lang, Record<string, string>> = {
     language: 'Sprache wechseln',
   },
   en: {
+    email: 'By e-mail',
+    emailTitle: 'Photo by e-mail',
+    emailHint: 'We send you the photo once. Your address is not passed on.',
+    emailPlaceholder: 'you@example.com',
+    emailSend: 'Send',
+    emailSending: 'Sending …',
+    emailSent: 'On its way!',
+    emailFailed: 'That did not work just now.',
+    cameraMissing: 'The camera is away right now',
+    cameraMissingText: 'As soon as it is connected again, we continue here.',
+    next: 'Next photo',
+    previous: 'Previous photo',
+    fewer: 'Fewer',
+    more: 'More',
+    lookAt: 'Look at the camera',
+    startText: 'Tap for your photo',
+    timer: 'Timer',
+    seconds: '{n} s',
+    look: 'Look',
+    look_none: 'Colour',
+    look_bw: 'Black & white',
+    look_sepia: 'Sepia',
+    look_warm: 'Warm',
+    look_cool: 'Cool',
+    yourPhoto: 'Your photo',
+    yourCollage: 'Your collage',
+    again: 'New photo',
+    deleteAsk: 'Really delete?',
+    copies: 'Copies',
+    collage: 'Collage',
+    lastPhotos: 'View photos',
+    slideHint: 'Tap to take a photo',
+    deleteFailed: 'Could not delete',
+    openPhoto: 'Open photo {n}',
+    photoOne: '1 photo',
+    cancel: 'Cancel',
     gallery: 'Gallery',
     admin: 'Admin',
     home: 'Home',
@@ -86,7 +156,7 @@ const dict: Record<Lang, Record<string, string>> = {
     nextPhotoCode: 'Connected? Show the photo code',
     wifi3Manual: 'Then tap “Show the photo code”',
     shareOffline: 'Download by QR code is not available right now',
-    shareOfflineHint: 'The booth is not on any network. Admin → Network: join a WiFi or turn on the guest WiFi.',
+    shareOfflineHint: 'The booth is not on any network. In the admin, join a WiFi (“Internet”) or turn on the guest WiFi (“Foto aufs Handy”).',
     backIn: 'Back to the camera in {n} s',
     savePhoto: 'Save photo',
     wifiTitle: 'Photo to your phone',
@@ -134,35 +204,32 @@ const dict: Record<Lang, Record<string, string>> = {
 };
 
 let lang: Lang = 'de';
+/** A guest picked another language; it lasts until the booth is idle again. */
+let chosen = false;
 
 export function getLang(): Lang {
   return lang;
 }
 
+/** A guest switches the language. */
 export function setLang(l: Lang): void {
   lang = l;
-  try {
-    localStorage.setItem('lang', l);
-  } catch {
-    /* private mode */
-  }
+  chosen = true;
+}
+
+/** The language of the event, unless a guest has just picked another one. */
+export function setEventLang(l: Lang): void {
+  if (!chosen) lang = l;
+  document.documentElement.lang = lang;
+}
+
+/** Back to the event's language (true if that changes something). */
+export function resetLang(): boolean {
+  const was = chosen;
+  chosen = false;
+  return was;
 }
 
 export function t(key: string): string {
   return dict[lang][key] ?? dict.de[key] ?? key;
-}
-
-/** Resolve the initial language: local override, else the server default. */
-export async function initLang(): Promise<void> {
-  const stored = localStorage.getItem('lang');
-  if (stored === 'de' || stored === 'en') {
-    lang = stored;
-    return;
-  }
-  try {
-    const c = await api.getComfort();
-    lang = c.language === 'en' ? 'en' : 'de';
-  } catch {
-    /* keep default */
-  }
 }

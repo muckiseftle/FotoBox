@@ -1,15 +1,59 @@
 @import "tailwindcss";
 
+/* House fonts (docs/brand), self-hosted: the box is often offline. */
+@font-face {
+  font-family: "Bricolage Grotesque";
+  src: url("/fonts/bricolage.woff2") format("woff2");
+  font-weight: 200 800;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Instrument Sans";
+  src: url("/fonts/instrument.woff2") format("woff2");
+  font-weight: 400 700;
+  font-display: swap;
+}
+
 /* ---------------------------------------------------------------------------
- * Design tokens
- * brand / bg are themeable at runtime (theme.ts). on-brand is computed from
- * the brand colour so text on filled buttons always keeps its contrast.
+ * Design tokens (docs/brand/marke.md)
+ *
+ * Guest screens wear the design of the event: brand / bg are set at runtime
+ * (theme.ts), on-brand and ink are computed so text always keeps its contrast.
+ * The admin always wears the house colours (`.house` below), so it stays
+ * readable whatever colours an event uses.
+ *
+ * The slate ramp is the house violet ("Dunkelkammer" → "Fotopapier"); emerald,
+ * red and amber carry the house signal colours.
  * ------------------------------------------------------------------------- */
 @theme {
-  --color-brand: #0ea5e9;
-  --color-on-brand: #020617;
-  --color-ink: #e5e7eb;
-  --color-bg: #0b0f17;
+  --font-sans: "Instrument Sans", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --font-display: "Bricolage Grotesque", "Instrument Sans", system-ui, sans-serif;
+
+  --color-brand: #ffd447;
+  --color-on-brand: #17131f;
+  --color-ink: #f4f1f8;
+  --color-bg: #17131f;
+
+  --color-slate-50: #faf8fc;
+  --color-slate-100: #f4f1f8;
+  --color-slate-200: #e1dcea;
+  --color-slate-300: #cdc6d8;
+  --color-slate-400: #b3aac2;
+  --color-slate-500: #8a7f9e;
+  --color-slate-600: #61567a;
+  --color-slate-700: #41384f;
+  --color-slate-800: #302940;
+  --color-slate-900: #221c2e;
+  --color-slate-950: #110e18;
+  --color-emerald-400: #8fe0c8;
+  --color-emerald-500: #5ecfaf;
+  --color-red-300: #ffa3ae;
+  --color-red-400: #ff7a8a;
+  --color-red-500: #ff7a8a;
+  --color-red-600: #c2304a;
+  --color-amber-300: #ffd447;
+  --color-amber-400: #ffd447;
+  --color-amber-500: #ffd447;
 
   /* Motion: one ease-out curve (CSS stand-in for a spring without bounce). */
   --ease-out-soft: cubic-bezier(0.2, 0, 0, 1);
@@ -20,6 +64,7 @@
   --animate-count-pop: count-pop 420ms var(--ease-out-soft) both;
   --animate-flash: flash 500ms var(--ease-out-soft) both;
   --animate-shimmer: shimmer 1.4s linear infinite;
+  --animate-sheet-in: sheet-in 280ms var(--ease-out-soft) both;
   --animate-spin-slow: spin 900ms linear infinite;
 
   @keyframes enter {
@@ -38,6 +83,11 @@
     from {
       opacity: 0;
       scale: 0.98;
+    }
+  }
+  @keyframes sheet-in {
+    from {
+      translate: 0 100%;
     }
   }
   @keyframes count-pop {
@@ -67,6 +117,36 @@
 
 :root {
   color-scheme: dark;
+  --osk-h: 0px; /* height of the on-screen keyboard while it is open */
+}
+
+.house {
+  color-scheme: dark;
+  --color-brand: #ffd447;
+  --color-on-brand: #17131f;
+  --color-ink: #f4f1f8;
+  --color-bg: #17131f;
+  --color-emerald-400: #8fe0c8;
+  --color-red-400: #ff7a8a;
+  --color-amber-300: #ffd447;
+  background: var(--color-bg);
+  color: var(--color-ink);
+}
+
+/* Headlines: tight and heavy, as on a poster. */
+.font-display {
+  letter-spacing: -0.012em;
+  text-wrap: balance;
+}
+
+/* Photos lie on photo paper: white border, crisp corners. */
+.photo-paper {
+  background: #fff;
+  padding: clamp(6px, 1vmin, 12px);
+  border-radius: 4px;
+  box-shadow:
+    0 1px 2px rgb(0 0 0 / 0.3),
+    0 18px 50px rgb(0 0 0 / 0.35);
 }
 
 /* ---------------------------------------------------------------------------
@@ -92,7 +172,7 @@ body {
   margin: 0;
   background: var(--color-bg);
   color: var(--color-ink);
-  font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  font-family: var(--font-sans);
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
 }
@@ -125,7 +205,7 @@ button,
 
 /* One visible focus ring for keyboard users, in the brand colour. */
 :where(a, button, input, select, textarea, [tabindex]):focus-visible {
-  outline: 2px solid var(--color-brand);
+  outline: 3px solid var(--color-brand);
   outline-offset: 2px;
 }
 
@@ -137,21 +217,15 @@ button,
 
 /* Skeleton placeholder: a calm, linear shimmer while content loads. */
 .skeleton {
-  background-color: rgb(30 41 59 / 0.7);
+  background-color: color-mix(in srgb, var(--color-ink) 10%, transparent);
   background-image: linear-gradient(
     90deg,
     transparent 0%,
-    rgb(148 163 184 / 0.08) 50%,
+    color-mix(in srgb, var(--color-ink) 8%, transparent) 50%,
     transparent 100%
   );
   background-size: 200% 100%;
   animation: var(--animate-shimmer);
-}
-
-/* Crosshair skeleton host: hide placeholder data until the runtime (loaded
- * on demand) takes over, so fake values never flash. */
-[data-crosshair="loading"] > :not(.cs-ov) {
-  opacity: 0;
 }
 
 /* Images fade in once decoded instead of popping in line by line. */
@@ -168,10 +242,9 @@ img[data-fade][data-loaded] {
  * to a short opacity fade; the shimmer stops.
  * ------------------------------------------------------------------------- */
 @media (prefers-reduced-motion: reduce) {
-  /* The crosshair skeleton handles reduced motion itself (static blocks). */
-  :not(.cs-ov, .cs-ov *),
-  :not(.cs-ov *)::before,
-  :not(.cs-ov *)::after {
+  *,
+  *::before,
+  *::after {
     animation-name: fade-in !important;
     animation-duration: 150ms !important;
     animation-iteration-count: 1 !important;

@@ -24,12 +24,13 @@ am Kiosk-Bildschirm genauso wie vom Handy aus.
 - **Live-Vorschau** – flüssiger MJPEG-Stream; ein Kamera-Zugriff versorgt Kiosk **und** alle Handys gleichzeitig
 - **Chroma-Key (Herzstück)** – hochwertiges Keying mit weichen Kanten & Despill, **1-Klick-Auto-Kalibrierung** und ehrlichem Licht-Feedback
 - **Drucken** – Dye-Sub über CUPS, Auto-Druck, Druck-Limit, **klare Fehlermeldungen** („kein Papier", „Papierstau" …)
-- **Teilen** – QR-Download + mobile Download-Seite, E-Mail-Versand (SMTP, mit Offline-Warteschlange)
+- **Foto aufs Handy** – Netz vor Ort, eigenes Gäste-WLAN oder AirDrop (Beta); QR-Download + mobile Download-Seite, E-Mail-Versand (SMTP, mit Offline-Warteschlange)
 - **Galerie & Diashow** – durchblätterbare Galerie, Bildschirmschoner-Diashow nach Leerlauf
-- **Branding** – Primärfarbe, Logo, Event-Titel live anpassbar
-- **Events** – getrennte Events (beim Start wählen), Export pro Event als ZIP – Download oder direkt auf USB-Stick
-- **Komfort** – Mehrsprachig (DE/EN), PWA (auf dem Handy installierbar)
-- **Admin** – passwortgeschütztes Dashboard mit Seitenmenü; Kamera-, Chroma-, Druck-, Design- & Komfort-Einstellungen
+- **Events** – jedes Event hat eigene Fotos, ein eigenes Design (Farben, Logo, Hintergrund, Fotorahmen) und eigene Einstellungen; beim Wechseln gilt sofort alles davon
+- **Export** – pro Event als ZIP, auf USB-Stick oder übers Netzwerk: QR-Code scannen, alle Fotos ansehen, auswählen oder komplett laden
+- **Looks & Rahmen** – Schwarz-Weiß, Sepia, Warm, Kühl; Rahmen-Baukasten mit Eventname und Datum; Bildschirm als Blitz
+- **Bildschirmtastatur** – für umgeklappte Convertibles und Touch-Displays ohne Tastatur
+- **Komfort** – Mehrsprachig (DE/EN), PWA (auf dem Handy installierbar), Einstellungen sperren sich selbst
 
 ## 🚀 Schnellstart
 
@@ -101,8 +102,9 @@ wie eine native App im Vollbild (eigenes Icon, ohne Browser-Leiste):
 
 - **Kiosk** (`/`) – die Gäste-Vollbildansicht: auslösen, Countdown, Ergebnis mit Drucken & QR-Code.
 - **Galerie** (`/#/gallery`) – alle Fotos, Großansicht, Download, QR.
-- **Admin** – das **⚙-Zahnrad** oben rechts im Kiosk → Login → Dashboard mit linkem Menü
-  (Kamera · Chroma-Key · Drucken · Design & Teilen · Komfort · Einrichtung).
+- **Admin** – das **⚙-Zahnrad** oben rechts im Kiosk → Login. Zuerst ein **Event** wählen, dann erscheinen
+  seine Einstellungen: Aufnahme · Design · Collage · Hintergrund · Foto aufs Handy · Drucken · Gäste-Bildschirm · Zeiten.
+  Darunter steht, was für die ganze Box gilt: Internet · Kamera & Drucker · E-Mail-Konto · Bedienung & Schutz · System.
 - **Handy** – QR scannen → Foto herunterladen oder per E-Mail schicken.
 
 ## 🎛️ Hardware-Unterstützung
@@ -178,6 +180,8 @@ snap-bin/            Binary `snapstation`
 - **Admin-Authentifizierung:** Konfigurations- & Mutations-Endpunkte erfordern Login
   (Argon2-Passwort → HttpOnly/SameSite-Cookie). Gäste-Funktionen bleiben offen.
 - **Foto-Privatsphäre:** nicht erratbare Share-Tokens statt hochzählbarer IDs.
+- **Event-Link** (Export übers Netzwerk): wer ihn hat, sieht alle Fotos des Events. Er ist nicht erratbar,
+  läuft auf Wunsch ab und lässt sich jederzeit schließen.
 - **Uploads** werden dekodiert & neu kodiert; SQL ist parametrisiert; Dateipfade kommen
   aus der DB, nicht aus URL-Eingaben.
 - **AirDrop (SnapStation-OS, optional):** nur senden, kein Empfang; Firewall auf `awdl0`;

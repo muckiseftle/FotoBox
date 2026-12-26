@@ -93,7 +93,7 @@ pub async fn list() -> Result<Vec<PrinterInfo>, PrintError> {
         .args(["-p", "-d"])
         .output()
         .await
-        .map_err(|e| PrintError::Failed(format!("lpstat nicht verfügbar: {e}")))?;
+        .map_err(|e| PrintError::Failed(format!("Das Drucksystem (CUPS) antwortet nicht: {e}")))?;
     let stdout = String::from_utf8_lossy(&out.stdout);
     let default = parse_default(&stdout);
     Ok(parse_printers(&stdout, default.as_deref()))
@@ -137,7 +137,7 @@ pub async fn job_status(_printer: &str, job_id: &str) -> Result<JobState, PrintE
         .arg("-o")
         .output()
         .await
-        .map_err(|e| PrintError::Failed(format!("lpstat nicht verfügbar: {e}")))?;
+        .map_err(|e| PrintError::Failed(format!("Das Drucksystem (CUPS) antwortet nicht: {e}")))?;
     let stdout = String::from_utf8_lossy(&out.stdout);
     let active = stdout
         .lines()

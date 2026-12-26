@@ -742,44 +742,11 @@ pub async fn portal_download(
         .into_response())
 }
 
-/// Readable text colour (near-black or white) on top of a hex accent colour.
-fn on_color(hex: &str) -> &'static str {
-    let h = hex.trim_start_matches('#');
-    let ch = |i: usize| {
-        h.get(i..i + 2)
-            .and_then(|s| u8::from_str_radix(s, 16).ok())
-            .map(|v| {
-                let c = f64::from(v) / 255.0;
-                if c <= 0.04045 {
-                    c / 12.92
-                } else {
-                    ((c + 0.055) / 1.055).powf(2.4)
-                }
-            })
-    };
-    match (ch(0), ch(2), ch(4)) {
-        (Some(r), Some(g), Some(b)) => {
-            let l = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-            // Contrast against near-black (#04121c ≈ 0.006) vs. white.
-            if (l + 0.05) / 0.056 >= 1.05 / (l + 0.05) {
-                "#04121c"
-            } else {
-                "#ffffff"
-            }
-        }
-        _ => "#04121c",
-    }
-}
-
-fn valid_hex(s: &str) -> bool {
-    s.len() == 7 && s.starts_with('#') && s[1..].chars().all(|c| c.is_ascii_hexdigit())
-}
-
 pub async fn portal_page(State(st): State<AppState>, req: Request) -> Result<Response, ApiError> {
     let theme = crate::branding::load_theme(&st).await?;
     let event = settings::get_or(&st.db, keys::EVENT_NAME, "SnapStation").await?;
-    let lang = settings::get_or(&st.db, keys::LANGUAGE, "de").await?;
-    let gallery = settings::get_or(&st.db, keys::KIOSK_SHOW_GALLERY, "true").await? == "true";
+    let lang = crate::options::text(&st, keys::LANGUAGE).await?;
+    let gallery = crate::options::flag(&st, keys::KIOSK_SHOW_GALLERY).await?;
 
     if let Some(ip) = peer_of(&req) {
         page_shown(ip);
@@ -801,15 +768,10 @@ pub async fn portal_page(State(st): State<AppState>, req: Request) -> Result<Res
         .filter(|p| !mine.iter().any(|m| m.token == p.token))
         .collect();
 
-    let brand = if valid_hex(&theme.primary) {
-        theme.primary
-    } else {
-        "#0ea5e9".to_string()
-    };
     let html = render_portal(&PortalView {
         event: &event,
         en: lang == "en",
-        brand: &brand,
+        head: crate::pages::head(&theme),
         mine: &mine,
         others: if gallery { &others } else { &[] },
         fallback: others.first(),
@@ -820,7 +782,8 @@ pub async fn portal_page(State(st): State<AppState>, req: Request) -> Result<Res
 struct PortalView<'a> {
     event: &'a str,
     en: bool,
-    brand: &'a str,
+    /// Shared page style in the event's colours.
+    head: String,
     /// Photos paired with this phone, newest first.
     mine: &'a [Photo],
     /// Recent photos of the event (empty when the gallery is switched off).
@@ -834,8 +797,7 @@ fn render_portal(v: &PortalView) -> String {
     let event = esc(v.event);
     let t = |de: &'static str, en: &'static str| if v.en { en } else { de };
     let lang = t("de", "en");
-    let brand = v.brand;
-    let on_brand = on_color(brand);
+    let head = &v.head;
 
     let thumbs = |list: &[&Photo]| -> String {
         list.iter()
@@ -902,73 +864,16 @@ fn render_portal(v: &PortalView) -> String {
 
     format!(
         r##"<!doctype html><html lang="{lang}"><head>
-<meta charset="utf-8"/><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"/>
-<meta name="color-scheme" content="dark"/>
-<title>{event}</title>
-<style>
-  :root{{color-scheme:dark;--brand:{brand};--on-brand:{on_brand}}}
-  *{{box-sizing:border-box}}
-  body{{margin:0;background:#0b0f17;color:#e5e7eb;font:16px/1.5 system-ui,-apple-system,sans-serif;text-align:center;
-    -webkit-tap-highlight-color:transparent}}
-  .wrap{{max-width:560px;margin:0 auto;padding:max(20px,env(safe-area-inset-top)) max(16px,env(safe-area-inset-right))
-    max(96px,env(safe-area-inset-bottom)) max(16px,env(safe-area-inset-left))}}
-  h1{{font-size:1.25rem;margin:4px 0 16px;text-wrap:balance}}
-  h2{{font-size:1rem;margin:32px 0 12px;color:#cbd5e1}}
-  .kicker{{margin:0 0 10px;font-weight:600;color:#cbd5e1}}
-  img.photo{{display:block;width:100%;border-radius:16px;box-shadow:0 10px 40px rgb(0 0 0/.5);
-    -webkit-touch-callout:default;user-select:auto}}
-  .actions{{display:flex;gap:10px;justify-content:center;flex-wrap:wrap;margin-top:16px}}
-  .btn{{display:inline-flex;align-items:center;justify-content:center;min-height:48px;padding:12px 22px;border:0;
-    border-radius:12px;background:var(--brand);color:var(--on-brand);font:600 1rem system-ui,sans-serif;
-    text-decoration:none;cursor:pointer;transition:scale .15s ease-out;-webkit-user-select:none;user-select:none}}
-  .btn:active{{scale:.96}}
-  .btn.ghost{{background:#1e293b;color:#f1f5f9;font-weight:500}}
-  .btn:focus-visible{{outline:2px solid var(--brand);outline-offset:3px}}
-  .hint{{color:#94a3b8;font-size:.875rem;margin:14px auto 0;max-width:34ch;text-wrap:pretty}}
-  .grid{{display:grid;grid-template-columns:repeat(3,1fr);gap:6px}}
-  .grid a{{display:block;aspect-ratio:1;border-radius:10px;overflow:hidden;background:#111827}}
-  .grid img{{width:100%;height:100%;object-fit:cover;display:block}}
-  .empty{{padding:48px 8px;color:#94a3b8}}
-  #offer{{position:fixed;left:12px;right:12px;bottom:max(12px,env(safe-area-inset-bottom));max-width:536px;margin:0 auto;
-    display:none;align-items:center;gap:12px;padding:10px 10px 10px 16px;border-radius:16px;background:#1e293b;
-    box-shadow:0 10px 40px rgb(0 0 0/.6);text-align:left;animation:up .25s cubic-bezier(.23,1,.32,1)}}
-  #offer p{{flex:1;margin:0;font-weight:600}}
-  @keyframes up{{from{{translate:0 16px;opacity:0}}}}
-  .note{{margin-top:36px;color:#64748b;font-size:.8125rem;text-wrap:pretty}}
-  .sr{{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}}
-  @media (prefers-reduced-motion:reduce){{.btn{{transition:none}}#offer{{animation:none}}}}
-</style></head><body><main class="wrap">
+<title>{event}</title>{head}</head><body><main class="wrap">
   <h1>{event}</h1>
   {main}
   {more}
   <p class="note">{l_note}</p>
 </main>
-<div id="offer" role="status" aria-live="polite"><p>{l_offer}</p><button id="take" class="btn" type="button">{l_take}</button></div>
+<div id="offer" class="bar" role="status" aria-live="polite"><p>{l_offer}</p><button id="take" class="btn" type="button">{l_take}</button></div>
+<script>{save_script}</script>
 <script>
 (function(){{
-  var save=document.getElementById('save');
-  if(save){{
-    var tok=save.getAttribute('data-token'),file=null;
-    // Load the photo right away: iOS only opens the share sheet ("Save
-    // Image" puts it straight into Photos) when share() runs in the tap itself.
-    // The page shows the small preview at once; the full photo follows in
-    // the background (one download for both the picture and saving).
-    fetch('/p/'+tok).then(function(r){{return r.blob();}}).then(function(b){{
-      file=new File([b],'snapstation-'+tok.slice(0,8)+'.jpg',{{type:b.type||'image/jpeg'}});
-      var hero=document.getElementById('hero');
-      if(hero)hero.src=URL.createObjectURL(b);
-    }}).catch(function(){{}});
-    var canShare=function(){{return !!(file&&navigator.canShare&&navigator.canShare({{files:[file]}}));}};
-    save.addEventListener('click',function(){{
-      if(canShare()){{
-        navigator.share({{files:[file]}}).catch(function(e){{
-          if(!e||e.name!=='AbortError')location.href='/portal/download/'+tok;
-        }});
-        return;
-      }}
-      location.href='/portal/download/'+tok;
-    }});
-  }}
   var offer=document.getElementById('offer');
   document.getElementById('take').addEventListener('click',async function(){{
     try{{await fetch('/portal/claim',{{method:'POST'}});}}catch(e){{}}
@@ -990,6 +895,7 @@ fn render_portal(v: &PortalView) -> String {
         ),
         l_offer = t("Neues Foto an der Fotobox – ist es deins?", "New photo at the booth – is it yours?"),
         l_take = t("Ja, zeigen", "Yes, show it"),
+        save_script = crate::pages::SAVE_SCRIPT,
     )
 }
 
@@ -1113,11 +1019,5 @@ mod tests {
             None
         );
         assert_eq!(lease_age_in("garbage\n", ip, 1), None);
-    }
-
-    #[test]
-    fn contrast_colour() {
-        assert_eq!(on_color("#0ea5e9"), "#04121c");
-        assert_eq!(on_color("#1e3a8a"), "#ffffff");
     }
 }

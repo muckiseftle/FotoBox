@@ -1,81 +1,85 @@
-import { api, type CameraInfo } from '../api';
-import { h, clear, cls, adminPage, statusLine } from '../ui';
+import type { Look } from '../api';
+import { choice, linkRow, optToggle, rows, seconds, section } from '../form';
+import { LOOKS, lookFilter } from '../looks';
+import { options, saveOptions } from '../options';
+import { theme } from '../theme';
+import { h, clear, adminPage } from '../ui';
 
-function field(label: string, input: HTMLElement, hint?: string): HTMLElement {
-  return h(
-    'label',
-    { class: 'block' },
-    h('span', { class: 'block text-sm text-slate-300 mb-1' }, label),
-    input,
-    hint ? h('span', { class: 'block text-xs text-slate-500 mt-1' }, hint) : '',
+const LOOK_NAMES: Record<Look, string> = { none: 'Farbe', bw: 'Schwarz-Weiß', sepia: 'Sepia', warm: 'Warm', cool: 'Kühl' };
+
+/** A small colour scene that shows what a look does. */
+function lookArt(look: Look): HTMLElement {
+  const el = h(
+    'span',
+    { class: 'block h-16 rounded-lg overflow-hidden mb-1', 'aria-hidden': 'true' },
+    h('span', {
+      class: 'block size-full',
+      style:
+        'background: radial-gradient(circle at 30% 60%, #f3c9a5 0 16%, transparent 17%),' +
+        'radial-gradient(circle at 64% 56%, #c98f68 0 18%, transparent 19%),' +
+        'linear-gradient(#5aa9d6 0 55%, #4f9d5d 55%)',
+    }),
   );
+  el.style.filter = lookFilter(look);
+  return el;
 }
 
-export async function renderCapture(app: HTMLElement): Promise<void> {
+export function renderCapture(app: HTMLElement): void {
   clear(app);
-  let cam: CameraInfo;
-  try {
-    cam = await api.getCamera();
-  } catch (e) {
-    app.append(adminPage('capture', h('p', { class: 'text-red-400' }, String(e))));
-    return;
-  }
-
-  const modeSel = h(
-    'select',
-    { class: cls.input },
-    h('option', { value: 'live' }, 'Immer live'),
-    h('option', { value: 'on_demand' }, 'Erst beim Auslösen'),
-    h('option', { value: 'off' }, 'Aus (Hintergrundbild zeigen)'),
-  ) as HTMLSelectElement;
-  modeSel.value = cam.settings.preview_mode || 'live';
-
-  const countdown = h('input', { type: 'number', min: 0, max: 10, value: cam.settings.countdown_seconds, class: cls.input }) as HTMLInputElement;
-  const sound = h('input', { type: 'checkbox', class: 'w-5 h-5 accent-brand' }) as HTMLInputElement;
-  sound.checked = cam.settings.countdown_sound;
-  const mirror = h('input', { type: 'checkbox', class: 'w-5 h-5 accent-brand' }) as HTMLInputElement;
-  mirror.checked = cam.settings.mirror_preview;
-
-  const saveMsg = statusLine('span');
-  const saveBtn = h(
-    'button',
-    {
-      class: cls.button,
-      onclick: async () => {
-        try {
-          // Preserve the selected device; only change capture behaviour here.
-          await api.setCamera({
-            ...cam.settings,
-            countdown_seconds: Number(countdown.value) || 0,
-            countdown_sound: sound.checked,
-            mirror_preview: mirror.checked,
-            preview_mode: modeSel.value,
-          });
-          saveMsg.show('Gespeichert', 'success');
-          setTimeout(() => saveMsg.show(''), 2500);
-        } catch (e) {
-          saveMsg.show(e instanceof Error ? e.message : 'Fehler', 'error');
-        }
-      },
-    },
-    'Speichern',
-  );
+  const o = options();
+  if (!o) return;
+  const cd = seconds('ohne')(o.countdown_seconds);
 
   app.append(
     adminPage(
       'capture',
-      h('h1', { class: 'text-xl font-bold mb-4' }, 'Aufnahme'),
-      h(
-        'div',
-        { class: cls.card + ' space-y-3' },
-        h('h2', { class: 'font-semibold' }, 'Auslösen & Vorschau'),
-        field('Live-Vorschau', modeSel, '„Erst beim Auslösen" und „Aus" zeigen das Kiosk-Hintergrundbild (unter Design).'),
-        field('Countdown-Dauer (Sekunden, 0 = aus)', countdown),
-        h('label', { class: 'flex items-center gap-3' }, sound, 'Countdown-Ton'),
-        h('label', { class: 'flex items-center gap-3' }, mirror, 'Vorschau spiegeln (Selfie-Ansicht)'),
-        h('div', { class: 'flex items-center gap-3 pt-1' }, saveBtn, saveMsg),
+      'Aufnahme',
+      '',
+      section(
+        'Vor dem Foto',
+        '',
+        rows(
+          choice(
+            'Live-Bild auf dem Bildschirm',
+            '',
+            o.preview_mode,
+            [
+              { value: 'live', label: 'Immer', hint: 'Gäste sehen sich die ganze Zeit' },
+              { value: 'on_demand', label: 'Beim Auslösen', hint: 'Vorher steht das Hintergrundbild' },
+              { value: 'off', label: 'Nie', hint: 'Nur das Hintergrundbild' },
+            ],
+            (v) => saveOptions({ preview_mode: v }),
+          ),
+          optToggle('mirror_preview', 'Live-Bild spiegeln', 'Wie im Spiegel. Das fertige Foto ist nie gespiegelt.'),
+          linkRow('Countdown', cd, '#/times'),
+          optToggle('timer_choice', 'Gäste wählen den Countdown', 'Knopf mit 3, 5 oder 10 Sekunden neben dem Auslöser.'),
+        ),
       ),
-      h('a', { href: '#/admin', class: 'inline-block mt-6 ' + cls.ghost }, 'Zurück zum Admin'),
+      section(
+        'Beim Auslösen',
+        '',
+        rows(
+          optToggle('countdown_sound', 'Ton beim Herunterzählen'),
+          optToggle('shutter_sound', 'Kamerageräusch'),
+          optToggle('screen_flash', 'Bildschirm als Blitz', 'Leuchtet beim Foto weiß auf und hellt Gesichter auf.'),
+        ),
+      ),
+      section(
+        'Look der Fotos',
+        '',
+        rows(
+          choice(
+            'Voreinstellung',
+            'Wird fest ins Foto übernommen.',
+            o.photo_filter,
+            LOOKS.map((value) => ({ value, label: LOOK_NAMES[value], art: lookArt(value) })),
+            (v) => saveOptions({ photo_filter: v }),
+            'grid-cols-2 sm:grid-cols-5',
+          ),
+          optToggle('filter_choice', 'Gäste wählen den Look', 'Die Vorschau zeigt ihn sofort.'),
+          linkRow('Fotorahmen', o.frame_enabled && theme().frame_url ? 'an' : 'aus', '#/design'),
+        ),
+      ),
     ),
   );
 }

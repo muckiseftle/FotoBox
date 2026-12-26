@@ -1,190 +1,148 @@
-import { api } from '../api';
-import { h, clear, cls, adminPage, busy, statusLine, label, emptyState } from '../ui';
+import { api, type Status, type SystemInfo } from '../api';
+import { h, clear, cls, adminEvent, adminPage, emptyState, icon, label, EVENT_NAV, statusLine, type IconName } from '../ui';
 
-type Row = { label: string; value: HTMLElement };
+type Tone = 'success' | 'warning' | 'error' | 'info';
 
-function row(text: string, placeholder: string): Row {
-  return { label: text, value: h('span', { class: 'font-medium tabular-nums truncate' }, placeholder) };
+/** One line of the check list before a party: what it is, whether it is fine. */
+function check(iconName: IconName, name: string, text: string, tone: Tone, href: string): HTMLElement {
+  const state = statusLine('span');
+  state.removeAttribute('role');
+  state.show(text, tone);
+  return h(
+    'a',
+    { href, class: 'group flex items-center gap-4 py-4 min-h-14 hover:text-white transition-colors duration-150' },
+    h('span', { class: 'text-slate-400' }, icon(iconName, 22)),
+    h('span', { class: 'min-w-0 flex-1' }, h('span', { class: 'block font-medium' }, name), state),
+    h('span', { class: 'text-slate-500 group-hover:text-slate-200' }, icon('chevron', 18)),
+  );
+}
+
+export function settingTiles(): HTMLElement {
+  return h(
+    'div',
+    { class: 'grid gap-2 sm:grid-cols-2' },
+    ...EVENT_NAV.map((n) =>
+      h(
+        'a',
+        {
+          href: n.href,
+          class:
+            'flex items-center gap-4 rounded-2xl bg-slate-800 px-4 py-3.5 min-h-16 hover:bg-slate-700 ' +
+            'transition-[background-color,scale] duration-150 ease-out active:scale-[0.98]',
+        },
+        h('span', { class: 'text-brand' }, icon(n.icon, 22)),
+        h(
+          'span',
+          { class: 'min-w-0' },
+          h('span', { class: 'block font-medium' }, n.label),
+          h('span', { class: 'block text-sm text-slate-400' }, n.hint ?? ''),
+        ),
+      ),
+    ),
+  );
 }
 
 export async function renderAdmin(app: HTMLElement): Promise<void> {
   clear(app);
+  let s: Status;
+  let sys: SystemInfo | null;
+  let online: boolean;
+  try {
+    [s, sys, online] = await Promise.all([
+      api.status(),
+      api.system().catch(() => null),
+      api.wifi().then((w) => w.addresses.length > 0).catch(() => false),
+    ]);
+  } catch (e) {
+    app.append(
+      adminPage(
+        'dashboard',
+        'Übersicht',
+        '',
+        emptyState(
+          'alert',
+          'Die Fotobox antwortet nicht',
+          e instanceof Error ? e.message : '',
+          h('button', { class: cls.button, onclick: () => void renderAdmin(app) }, ...label('Erneut versuchen', 'refresh')),
+        ),
+      ),
+    );
+    return;
+  }
 
-  // The cards render at once with placeholder values of realistic length, so
-  // the skeleton maps the real layout and nothing shifts when data arrives.
-  const camModel = row('Modell', 'Webcam Platzhalter');
-  const camBackend = row('Backend', 'mock');
-  const camState = row('Status', 'connected');
-  const evName = row('Name', 'Event-Name Platzhalter');
-  const evPhotos = row('Fotos', '000');
-  const sysVersion = row('Version', '0.0.0');
-  const sysPrinters = row('Drucker erkannt', '0');
-
-  const grid = h(
-    'div',
-    { class: 'grid gap-4 sm:grid-cols-2 lg:grid-cols-3', 'data-crosshair': 'loading' },
-    statCard('Kamera', [camModel, camBackend, camState]),
-    statCard('Event', [evName, evPhotos]),
-    statCard('System', [sysVersion, sysPrinters]),
-  );
-  const updateSlot = h('div');
+  const ev = adminEvent();
+  const cam = s.camera.state.state;
+  const event = ev
+    ? h(
+        'section',
+        { class: cls.card + ' space-y-5' },
+        h(
+          'div',
+          { class: 'flex flex-wrap items-end justify-between gap-x-6 gap-y-4' },
+          h(
+            'div',
+            { class: 'min-w-0' },
+            h('p', { class: 'text-sm text-slate-400' }, 'Gerade läuft'),
+            h('h2', { class: 'font-display text-2xl font-bold break-words' }, ev.name),
+            h('p', { class: 'text-slate-300 tabular-nums' }, s.photo_count === 1 ? '1 Foto' : `${s.photo_count} Fotos`),
+          ),
+          h(
+            'div',
+            { class: 'flex flex-wrap gap-2' },
+            h('a', { href: '#/events', class: cls.ghost }, ...label('Event wechseln', 'calendar')),
+            s.photo_count ? h('a', { href: `#/export/${ev.ulid}`, class: cls.button }, ...label('Fotos exportieren', 'share')) : '',
+          ),
+        ),
+        settingTiles(),
+      )
+    : h(
+        'section',
+        { class: cls.card },
+        emptyState(
+          'calendar',
+          'Welches Event läuft?',
+          'Wähle zuerst ein Event. Danach erscheinen sein Design und alle seine Einstellungen.',
+          h('a', { href: '#/events', class: cls.button }, ...label('Event auswählen', 'calendar')),
+        ),
+      );
 
   app.append(
     adminPage(
       'dashboard',
-      h('h1', { class: 'text-xl font-bold mb-4' }, 'Übersicht'),
-      grid,
-      updateSlot,
+      'Übersicht',
+      '',
+      event,
       h(
-        'p',
-        { class: 'mt-6 ' + cls.muted },
-        'Wähle links einen Bereich, um Kamera, Chroma-Key, Druck, Design oder Komfort einzustellen.',
-      ),
-    ),
-  );
-
-  // One crosshair skeleton on the block that matters (loaded on demand so the
-  // guest kiosk never pays for it). Loads under 150ms never show it.
-  const skel = await import('../lib/crosshair-skeleton.js')
-    .then((m) => m.crosshair(grid, { cursors: 2, readout: false }))
-    .catch(() => null);
-
-  try {
-    const status = await api.status();
-    const cam = status.camera;
-    const state = cam.state.state;
-    const tone =
-      state === 'error' ? 'bg-red-400' : state === 'disconnected' ? 'bg-amber-400' : 'bg-emerald-400';
-    camModel.value.textContent = cam.info.model;
-    camBackend.value.textContent = cam.info.backend;
-    // Colour plus the state word: colour is never the only signal.
-    camState.value.replaceChildren(
-      h('span', { class: 'inline-flex items-center gap-2' }, h('span', { class: `w-2 h-2 rounded-full ${tone}` }), state),
-    );
-    evName.value.textContent = status.event_name || '—';
-    evPhotos.value.textContent = String(status.photo_count);
-    sysVersion.value.textContent = status.version;
-    sysPrinters.value.textContent = String(status.printers.length);
-    // The declared state wins over the JS API: flip it, then hand over (the
-    // runtime keeps its own data-cs-hide until each block has revealed).
-    grid.dataset.crosshair = 'done';
-    await skel?.done();
-    updateSlot.replaceChildren(buildUpdateCard(status.version));
-  } catch (e) {
-    grid.dataset.crosshair = 'done';
-    skel?.cancel();
-    grid.replaceChildren(
-      emptyState(
-        'alert',
-        'Status konnte nicht geladen werden',
-        e instanceof Error ? e.message : 'Die SnapStation antwortet nicht.',
-        h('button', { class: cls.button, onclick: () => void renderAdmin(app) }, ...label('Erneut versuchen', 'refresh')),
-      ),
-    );
-  }
-}
-
-/**
- * On the SnapStation OS the system installs the update and restarts the
- * service. Wait until the server answers with a different version
- * (max. ~5 minutes), tolerating the restart gap.
- */
-async function waitForVersion(oldVersion: string): Promise<void> {
-  const deadline = Date.now() + 5 * 60_000;
-  while (Date.now() < deadline) {
-    await new Promise((r) => setTimeout(r, 3000));
-    try {
-      const res = await fetch('/api/health', { cache: 'no-store' });
-      if (res.ok) {
-        const { version } = (await res.json()) as { version: string };
-        if (version !== oldVersion) return;
-      }
-    } catch {
-      /* server is restarting */
-    }
-  }
-  throw new Error('Das Update dauert ungewöhnlich lange. Bitte später erneut prüfen.');
-}
-
-/** A "Software update" card: check GitHub for a newer release and apply it. */
-function buildUpdateCard(currentVersion: string): HTMLElement {
-  const msg = statusLine();
-  const actions = h('div', { class: 'flex flex-wrap items-center gap-3 mt-3' });
-
-  const checkBtn = h('button', { class: cls.ghost }, ...label('Nach Updates suchen', 'refresh')) as HTMLButtonElement;
-  checkBtn.addEventListener('click', () =>
-    busy(checkBtn, async () => {
-      msg.show('Suche nach Updates …');
-      actions.replaceChildren(checkBtn);
-      try {
-        const r = await api.updateCheck();
-        if (!r.update_available) {
-          msg.show(`Aktuell: v${r.current} — keine Updates verfügbar.`, 'success');
-          return;
-        }
-        msg.show(`Update verfügbar: v${r.current} → v${r.latest}`, 'warning');
-        if (r.can_self_update) {
-          const applyBtn = h('button', { class: cls.button }, ...label('Jetzt aktualisieren', 'download')) as HTMLButtonElement;
-          applyBtn.addEventListener('click', () =>
-            busy(applyBtn, async () => {
-              msg.show('Lade & installiere Update … (einen Moment)');
-              try {
-                const a = await api.updateApply();
-                if (a.managed) {
-                  msg.show(`Update auf v${r.latest} wird installiert – SnapStation startet gleich neu …`);
-                  await waitForVersion(r.current);
-                  msg.show('Update installiert. Seite wird neu geladen …', 'success');
-                  setTimeout(() => location.reload(), 1200);
-                } else {
-                  msg.show(`Aktualisiert auf v${a.updated_to}. Bitte SnapStation neu starten.`, 'success');
-                }
-              } catch (e) {
-                msg.show(e instanceof Error ? e.message : 'Update fehlgeschlagen', 'error');
-              }
-            }),
-          );
-          actions.replaceChildren(checkBtn, applyBtn);
-        } else {
-          actions.replaceChildren(
-            checkBtn,
-            h(
-              'a',
-              { class: cls.button, href: r.release_url, target: '_blank', rel: 'noopener' },
-              ...label('Zum Download', 'download'),
-            ),
-          );
-        }
-      } catch (e) {
-        msg.show(e instanceof Error ? e.message : 'Update-Prüfung fehlgeschlagen', 'error');
-      }
-    }),
-  );
-  actions.append(checkBtn);
-
-  return h(
-    'div',
-    { class: cls.card + ' mt-6 animate-enter' },
-    h('h2', { class: 'font-semibold mb-1' }, 'Software-Update'),
-    h('p', { class: cls.muted + ' mb-2' }, `Installierte Version: v${currentVersion}`),
-    msg,
-    actions,
-  );
-}
-
-function statCard(title: string, rows: Row[]): HTMLElement {
-  return h(
-    'div',
-    { class: cls.card },
-    h('h2', { class: 'text-xs font-semibold uppercase tracking-wider text-slate-400 mb-3' }, title),
-    h(
-      'div',
-      { class: 'space-y-2' },
-      ...rows.map((r) =>
+        'section',
+        { class: cls.card },
+        h('h2', { class: cls.h2 }, 'Alles bereit?'),
         h(
           'div',
-          { class: 'flex justify-between gap-4 text-sm' },
-          h('span', { class: 'text-slate-400 shrink-0' }, r.label),
-          r.value,
+          { class: 'divide-y divide-slate-700/70 mt-1 -mb-3' },
+          check(
+            'camera',
+            'Kamera',
+            cam === 'error' ? 'Störung – neu anstecken' : cam === 'disconnected' ? 'nicht verbunden' : s.camera.info.model,
+            cam === 'error' ? 'error' : cam === 'disconnected' ? 'warning' : 'success',
+            '#/devices',
+          ),
+          check(
+            'printer',
+            'Drucker',
+            s.printer_count ? (s.printer_count === 1 ? '1 gefunden' : `${s.printer_count} gefunden`) : 'keiner gefunden',
+            s.printer_count ? 'success' : 'info',
+            '#/devices',
+          ),
+          check('globe', 'Netzwerk', online ? 'verbunden' : 'nicht verbunden', online ? 'success' : 'info', '#/network'),
+          sys?.disk_free != null
+            ? check(
+                'drive',
+                'Speicherplatz',
+                sys.disk_low ? 'fast voll' : `${Math.round(sys.disk_free / 1e9)} GB frei`,
+                sys.disk_low ? 'warning' : 'success',
+                '#/system',
+              )
+            : '',
         ),
       ),
     ),

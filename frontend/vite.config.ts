@@ -9,27 +9,28 @@ export default defineConfig({
     tailwindcss(),
     VitePWA({
       registerType: 'autoUpdate',
-      includeAssets: ['icon.svg', 'icon-192.png', 'icon-512.png', 'gallery.svg'],
+      includeAssets: ['icon.svg', 'icon-192.png', 'icon-512.png', 'icon-maskable.png', 'apple-touch-icon.png', 'fonts/*.woff2'],
       manifest: {
         id: '/',
         name: 'SnapStation',
         short_name: 'SnapStation',
         description: 'Event-Foto-Station',
         lang: 'de',
-        theme_color: '#0b0f17',
-        background_color: '#0b0f17',
+        theme_color: '#17131f',
+        background_color: '#17131f',
         display: 'standalone',
         orientation: 'any',
         start_url: '/',
         icons: [
           { src: 'icon.svg', sizes: 'any', type: 'image/svg+xml', purpose: 'any' },
           { src: 'icon-192.png', sizes: '192x192', type: 'image/png', purpose: 'any' },
-          { src: 'icon-512.png', sizes: '512x512', type: 'image/png', purpose: 'any maskable' },
+          { src: 'icon-512.png', sizes: '512x512', type: 'image/png', purpose: 'any' },
+          { src: 'icon-maskable.png', sizes: '512x512', type: 'image/png', purpose: 'maskable' },
         ],
       },
       workbox: {
         navigateFallback: '/index.html',
-        navigateFallbackDenylist: [/^\/api/, /^\/p\//, /^\/d\//, /^\/portal/],
+        navigateFallbackDenylist: [/^\/api/, /^\/p\//, /^\/d\//, /^\/portal/, /^\/e\//, /^\/branding/, /^\/bg\//],
         runtimeCaching: [
           {
             // Photos carry a private share token. Prefer the network and keep

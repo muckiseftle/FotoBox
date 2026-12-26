@@ -29,10 +29,8 @@ pub async fn qr(
         return Err(ApiError::bad_request("ungültige QR-Daten"));
     }
     // Optionally embed the event logo in the centre of the QR code.
-    let logo = if settings::get_or(&st.db, keys::QR_LOGO, "false").await? == "true" {
-        tokio::fs::read(st.config.data_dir.join("branding/logo.png"))
-            .await
-            .ok()
+    let logo = if crate::options::flag(&st, keys::QR_LOGO).await? {
+        crate::branding::logo_bytes(&st).await
     } else {
         None
     };
@@ -103,9 +101,17 @@ pub async fn download_page(
     // Verify the token exists (and is therefore a real share link).
     let _photo = Photo::by_token(&st.db, &token).await?;
     let event = settings::get_or(&st.db, keys::EVENT_NAME, "SnapStation").await?;
-    let email_enabled = settings::get_or(&st.db, keys::EMAIL_ENABLED, "false").await? == "true";
-    let lang = settings::get_or(&st.db, keys::LANGUAGE, "de").await?;
-    Ok(Html(render_download_html(&token, &event, email_enabled, &lang)).into_response())
+    let email_enabled = email_configured(&st).await?;
+    let lang = crate::options::text(&st, keys::LANGUAGE).await?;
+    let head = crate::pages::head(&crate::branding::load_theme(&st).await?);
+    Ok(Html(render_download_html(
+        &head,
+        &token,
+        &event,
+        email_enabled,
+        lang == "en",
+    ))
+    .into_response())
 }
 
 pub(crate) fn html_escape(s: &str) -> String {
@@ -115,93 +121,68 @@ pub(crate) fn html_escape(s: &str) -> String {
         .replace('"', "&quot;")
 }
 
-fn render_download_html(token: &str, event: &str, email_enabled: bool, lang: &str) -> String {
-    let en = lang == "en";
+fn render_download_html(
+    head: &str,
+    token: &str,
+    event: &str,
+    email_enabled: bool,
+    en: bool,
+) -> String {
+    let t = |de: &'static str, en_text: &'static str| if en { en_text } else { de };
     let event = html_escape(event);
-    let l_download = if en {
-        "Download photo"
-    } else {
-        "Foto herunterladen"
-    };
-    let l_email_ph = if en {
-        "E-mail address"
-    } else {
-        "E-Mail-Adresse"
-    };
-    let l_email_btn = if en {
-        "Send by e-mail"
-    } else {
-        "Per E-Mail senden"
-    };
-    let l_sending = if en { "Sending …" } else { "Sende …" };
-    let l_sent = if en { "Sent ✓" } else { "Gesendet ✓" };
-    let l_error = if en { "Error" } else { "Fehler" };
-    let l_share = if en {
-        "Save / Share"
-    } else {
-        "Speichern / Teilen"
-    };
+    let token = html_escape(token);
     let email_form = if email_enabled {
         format!(
-            r#"<form id="ef" onsubmit="return sendMail(event)">
-                 <input id="to" type="email" required placeholder="{l_email_ph}" />
-                 <button type="submit">{l_email_btn}</button>
-                 <p id="msg"></p>
-               </form>
-               <script>
-                 async function sendMail(e){{e.preventDefault();const m=document.getElementById('msg');m.textContent='{l_sending}';
-                   try{{const r=await fetch('/api/share/email',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{token:'{token}',to:document.getElementById('to').value}})}});
-                     const d=await r.json().catch(()=>({{}}));m.textContent=r.ok?'{l_sent}':(d.error||'{l_error}');m.style.color=r.ok?'#34d399':'#f87171';}}
-                   catch(err){{m.textContent='{l_error}';m.style.color='#f87171';}}return false;}}
-               </script>"#
+            r#"<h2>{l_title}</h2>
+  <form id="mail">
+    <input id="to" type="email" required autocomplete="email" placeholder="{l_ph}" aria-label="{l_ph}"/>
+    <div class="actions"><button class="btn ghost" type="submit">{l_send}</button></div>
+    <p class="hint" id="msg" role="status" aria-live="polite"></p>
+  </form>
+  <script>
+  document.getElementById('mail').addEventListener('submit',async function(e){{
+    e.preventDefault();
+    var m=document.getElementById('msg');m.textContent='{l_sending}';
+    try{{
+      var r=await fetch('/api/share/email',{{method:'POST',headers:{{'Content-Type':'application/json'}},
+        body:JSON.stringify({{token:'{token}',to:document.getElementById('to').value}})}});
+      var d=await r.json().catch(function(){{return {{}};}});
+      m.textContent=r.ok?'{l_sent}':(d.error||'{l_error}');
+    }}catch(err){{m.textContent='{l_error}';}}
+  }});
+  </script>"#,
+            l_title = t("Lieber per E-Mail?", "Prefer e-mail?"),
+            l_ph = t("E-Mail-Adresse", "E-mail address"),
+            l_send = t("Foto senden", "Send photo"),
+            l_sending = t("Wird gesendet …", "Sending …"),
+            l_sent = t("Gesendet.", "Sent."),
+            l_error = t(
+                "Das hat nicht geklappt. Bitte noch einmal versuchen.",
+                "That did not work. Please try again."
+            ),
         )
     } else {
         String::new()
     };
-
+    let lang = t("de", "en");
     format!(
-        r#"<!doctype html><html lang="de"><head>
-<meta charset="utf-8"/><meta name="viewport" content="width=device-width, initial-scale=1"/>
-<title>{event} – Foto</title>
-<style>
-  :root{{color-scheme:dark}}
-  body{{margin:0;background:#0b0f17;color:#e5e7eb;font-family:system-ui,sans-serif;text-align:center}}
-  .wrap{{max-width:560px;margin:0 auto;padding:20px}}
-  h1{{font-size:1.25rem}}
-  img.photo{{width:100%;border-radius:16px;box-shadow:0 10px 40px rgba(0,0,0,.5)}}
-  a.btn,button{{display:inline-block;margin-top:14px;padding:14px 22px;border:0;border-radius:12px;
-    background:#0ea5e9;color:#04121c;font-weight:700;font-size:1rem;text-decoration:none;cursor:pointer}}
-  input{{width:100%;box-sizing:border-box;margin-top:14px;padding:12px;border-radius:12px;border:1px solid #334155;
-    background:#0f172a;color:#e5e7eb;font-size:1rem}}
-  form{{margin-top:8px}} p#msg{{min-height:1.2rem}}
-</style></head><body><div class="wrap">
+        r#"<!doctype html><html lang="{lang}"><head><title>{event}</title>{head}</head>
+<body><main class="wrap">
   <h1>{event}</h1>
-  <img class="photo" src="/p/{token}" alt="Foto"/>
-  <div>
-    <a class="btn" href="/p/{token}" download="{token}.jpg">{l_download}</a>
-    <button id="shareBtn" class="btn" style="display:none">{l_share}</button>
+  <p class="sub">{l_yours}</p>
+  <img id="hero" class="photo" src="/p/{token}/thumb" alt="{l_photo}"/>
+  <div class="actions">
+    <button id="save" class="btn" type="button" data-token="{token}">{l_save}</button>
+    <a class="btn ghost" href="/portal/download/{token}">{l_download}</a>
   </div>
-  <script>
-    (function(){{
-      var b=document.getElementById('shareBtn');
-      if(!navigator.canShare) return;
-      b.style.display='inline-block';
-      b.addEventListener('click', async function(){{
-        try{{
-          var res=await fetch('/p/{token}');
-          var blob=await res.blob();
-          var file=new File([blob], '{token}.jpg', {{type: blob.type || 'image/jpeg'}});
-          if(navigator.canShare({{files:[file]}})){{
-            await navigator.share({{files:[file], title:'{event}'}});
-          }} else {{
-            await navigator.share({{title:'{event}', url: location.href}});
-          }}
-        }}catch(e){{}}
-      }});
-    }})();
-  </script>
   {email_form}
-</div></body></html>"#
+</main>
+<script>{script}</script></body></html>"#,
+        l_yours = t("Dein Foto ist da.", "Your photo is ready."),
+        l_photo = t("Dein Foto", "Your photo"),
+        l_save = t("Foto speichern", "Save photo"),
+        l_download = t("Herunterladen", "Download"),
+        script = crate::pages::SAVE_SCRIPT,
     )
 }
 
@@ -209,7 +190,6 @@ fn render_download_html(token: &str, event: &str, email_enabled: bool, lang: &st
 
 #[derive(Serialize)]
 pub struct EmailSettingsOut {
-    enabled: bool,
     host: String,
     port: u16,
     user: String,
@@ -219,7 +199,6 @@ pub struct EmailSettingsOut {
 
 #[derive(Deserialize)]
 pub struct EmailSettingsIn {
-    enabled: bool,
     host: String,
     port: u16,
     user: String,
@@ -233,7 +212,6 @@ pub async fn get_email_settings(
     State(st): State<AppState>,
 ) -> Result<Json<EmailSettingsOut>, ApiError> {
     Ok(Json(EmailSettingsOut {
-        enabled: settings::get_or(&st.db, keys::EMAIL_ENABLED, "false").await? == "true",
         host: settings::get_or(&st.db, keys::SMTP_HOST, "").await?,
         port: settings::get_or(&st.db, keys::SMTP_PORT, "587")
             .await?
@@ -252,13 +230,7 @@ pub async fn set_email_settings(
     State(st): State<AppState>,
     Json(s): Json<EmailSettingsIn>,
 ) -> Result<Json<Value>, ApiError> {
-    settings::set(
-        &st.db,
-        keys::EMAIL_ENABLED,
-        if s.enabled { "true" } else { "false" },
-    )
-    .await?;
-    settings::set(&st.db, keys::SMTP_HOST, &s.host).await?;
+    settings::set(&st.db, keys::SMTP_HOST, s.host.trim()).await?;
     settings::set(&st.db, keys::SMTP_PORT, &s.port.to_string()).await?;
     settings::set(&st.db, keys::SMTP_USER, &s.user).await?;
     settings::set(&st.db, keys::SMTP_FROM, &s.from).await?;
@@ -299,14 +271,14 @@ pub async fn share_email(
             let _ = email_queue::enqueue(&st.db, &req.token, &req.to, &e).await;
             Err(ApiError::new(
                 StatusCode::BAD_GATEWAY,
-                format!("Versand fehlgeschlagen (in Warteschlange): {e}"),
+                format!("Der Versand klappt gerade nicht. SnapStation versucht es später noch einmal. ({e})"),
             ))
         }
     }
 }
 
-async fn email_configured(st: &AppState) -> Result<bool, ApiError> {
-    let enabled = settings::get_or(&st.db, keys::EMAIL_ENABLED, "false").await? == "true";
+pub(crate) async fn email_configured(st: &AppState) -> Result<bool, ApiError> {
+    let enabled = crate::options::flag(st, keys::EMAIL_ENABLED).await?;
     let host = settings::get_or(&st.db, keys::SMTP_HOST, "").await?;
     let from = settings::get_or(&st.db, keys::SMTP_FROM, "").await?;
     Ok(enabled && !host.is_empty() && !from.is_empty())

@@ -1,45 +1,73 @@
-import { api, type Photo, type KioskSettings, setPublicHost, linkHost, onBoothDevice, shareReachable } from '../api';
-import { h, clear, cls, page, icon, label, skeleton, fadeImg, emptyState } from '../ui';
+import { api, linkHost, onBoothDevice, setPublicHost, type HotspotInfo, type Photo } from '../api';
 import { t } from '../i18n';
+import { onLeave } from '../lifecycle';
+import { options } from '../options';
+import { sharePanel } from '../share-panel';
+import { h, clear, cls, emptyState, fadeImg, guestPage, icon, label, skeleton, statusLine } from '../ui';
 
-const GRID = 'grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-2';
+const GRID = 'grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-3';
+const PAGE = 60;
 
 export async function renderGallery(app: HTMLElement): Promise<void> {
   clear(app);
-
-  // Paint the page shell at once with a skeleton grid; swap in real content
-  // when the list arrives (same tile size, so nothing jumps).
-  const heading = h('h1', { class: 'text-xl font-bold tabular-nums' }, t('gallery'));
-  const body = h(
-    'div',
-    { class: GRID, 'aria-busy': 'true' },
-    ...Array.from({ length: 12 }, () => skeleton('aspect-square rounded-xl')),
-  );
+  const o = options();
+  const body = h('div', { class: GRID, 'aria-busy': 'true' }, ...Array.from({ length: 10 }, () => skeleton('aspect-[3/2]')));
+  const more = h('div', { class: 'h-px' });
   app.append(
-    page(
-      'gallery',
+    guestPage(
       h(
         'div',
-        { class: 'flex items-center justify-between gap-3 mb-4' },
-        heading,
-        h('a', { class: cls.ghost, href: '#/' }, ...label(t('home'), 'back')),
+        {
+          class:
+            'sticky top-0 z-10 -mx-4 px-4 py-3 mb-3 bg-bg flex items-center justify-between gap-3',
+        },
+        h('h1', { class: 'font-display text-3xl font-extrabold' }, t('gallery')),
+        h('a', { class: cls.button, href: '#/' }, ...label(t('home'), 'camera')),
       ),
       body,
+      more,
     ),
   );
 
-  let photos: Photo[] = [];
-  let kcfg: KioskSettings | null = null;
+  const photos: Photo[] = [];
+  let hotspot: HotspotInfo | null = null;
+  let printers = 0;
+  let done = false;
+  let loading = false;
+  const tile = (i: number) =>
+    h(
+      'button',
+      {
+        type: 'button',
+        class: 'relative aspect-[3/2] overflow-hidden rounded-[4px] bg-ink/10 transition-[scale] duration-150 ease-out active:scale-[0.97]',
+        'aria-label': t('openPhoto').replace('{n}', String(i + 1)),
+        onclick: () => openLightbox(i),
+      },
+      fadeImg({ class: 'size-full object-cover transition-opacity duration-200', loading: 'lazy', src: api.thumbUrl(photos[i]!.token), alt: '' }),
+    );
+  const loadMore = async () => {
+    if (done || loading) return;
+    loading = true;
+    try {
+      const next = await api.photos(PAGE, photos.length);
+      const from = photos.length;
+      photos.push(...next);
+      done = next.length < PAGE;
+      if (from === 0) {
+        body.removeAttribute('aria-busy');
+        body.replaceChildren();
+      }
+      body.append(...next.map((_, i) => tile(from + i)));
+    } finally {
+      loading = false;
+    }
+  };
+
   try {
-    [photos, kcfg] = await Promise.all([api.photos(120, 0), api.getKiosk().catch(() => null)]);
-    // Links for phones: the guest WiFi address while it is on, else the LAN.
-    const [net, hs] = await Promise.all([
-      api.getNetwork().catch(() => null),
-      api.getHotspot().catch(() => null),
-    ]);
-    setPublicHost((hs?.state === 'active' && hs.host) || linkHost(net));
+    await loadMore();
   } catch {
     body.removeAttribute('aria-busy');
+    body.className = '';
     body.replaceChildren(
       emptyState(
         'alert',
@@ -50,206 +78,189 @@ export async function renderGallery(app: HTMLElement): Promise<void> {
     );
     return;
   }
-
-  const allowDelete = kcfg?.allow_delete_gallery ?? false;
-  heading.textContent = `${t('gallery')} · ${photos.length} ${t('photos')}`;
-  body.removeAttribute('aria-busy');
-
-  if (photos.length === 0) {
+  if (!photos.length) {
+    body.className = '';
     body.replaceChildren(
-      emptyState(
-        'images',
-        t('noPhotos'),
-        t('noPhotosText'),
-        h('a', { class: cls.button, href: '#/' }, ...label(t('takeFirst'), 'camera')),
-      ),
-    );
-  } else {
-    body.replaceChildren(
-      ...photos.map((photo, i) =>
-        h(
-          'button',
-          {
-            class:
-              'group relative aspect-square overflow-hidden rounded-xl skeleton ' +
-              'transition-[scale] duration-150 ease-out active:scale-[0.96]',
-            'aria-label': `Foto ${i + 1} öffnen`,
-            onclick: (e: Event) => openLightbox(app, photo, allowDelete, e.currentTarget as HTMLElement),
-          },
-          fadeImg({
-            class:
-              'w-full h-full object-cover photo-outline rounded-xl transition-[scale,opacity] duration-300 ' +
-              'ease-out group-hover:scale-105',
-            loading: 'lazy',
-            src: api.thumbUrl(photo.token),
-            alt: '',
-          }),
-        ),
-      ),
+      emptyState('images', t('noPhotos'), t('noPhotosText'), h('a', { class: cls.button, href: '#/' }, ...label(t('takeFirst'), 'camera'))),
     );
   }
+  const seen = new IntersectionObserver((e) => e.some((x) => x.isIntersecting) && void loadMore().catch(() => {}), { rootMargin: '800px' });
+  seen.observe(more);
+  onLeave(() => seen.disconnect());
 
-  // Auto-return to the kiosk after a period of inactivity (0 = off).
-  const idle = kcfg?.gallery_idle_seconds ?? 0;
+  void Promise.all([
+    api.getNetwork().catch(() => null),
+    api.getHotspot().catch(() => null),
+    onBoothDevice() ? api.status().catch(() => null) : null,
+  ]).then(([net, hs, st]) => {
+    hotspot = hs;
+    printers = st?.printer_count ?? 0;
+    setPublicHost((hs?.state === 'active' && hs.host) || linkHost(net));
+  });
+
+  // Nobody there any more: back to the camera (0 = off). Phones of guests stay.
+  const idle = onBoothDevice() ? (o?.gallery_idle_seconds ?? 0) : 0;
   if (idle > 0) {
     let timer: number | undefined;
     const reset = () => {
       clearTimeout(timer);
-      timer = window.setTimeout(() => {
-        location.hash = '#/';
-      }, idle * 1000);
+      timer = window.setTimeout(() => (location.hash = '#/'), idle * 1000);
     };
-    const events = ['pointerdown', 'keydown', 'pointermove'];
-    events.forEach((e) => window.addEventListener(e, reset, { passive: true }));
+    const events = ['pointerdown', 'keydown', 'pointermove', 'wheel', 'scroll'];
+    for (const e of events) window.addEventListener(e, reset, { passive: true });
     reset();
-    window.addEventListener(
-      'hashchange',
-      () => {
-        clearTimeout(timer);
-        events.forEach((e) => window.removeEventListener(e, reset));
-      },
-      { once: true },
-    );
+    onLeave(() => {
+      clearTimeout(timer);
+      for (const e of events) window.removeEventListener(e, reset);
+    });
   }
-}
 
-/** Full-size view as a modal dialog: Escape / backdrop / close button close
- *  it, focus moves in and returns to the thumbnail, the page behind is locked. */
-function openLightbox(app: HTMLElement, photo: Photo, allowDelete: boolean, trigger: HTMLElement): void {
-  const prevOverflow = document.documentElement.style.overflow;
-  document.documentElement.style.overflow = 'hidden';
+  /** One photo large, with previous/next; focus returns to its tile. */
+  function openLightbox(start: number): void {
+    let i = start;
+    const overflow = document.documentElement.style.overflow;
+    document.documentElement.style.overflow = 'hidden';
+    const round = (name: 'back' | 'chevron' | 'close', text: string, act: () => void) =>
+      h('button', { type: 'button', class: cls.ghost + ' size-14 px-0! rounded-full!', 'aria-label': text, onclick: act }, icon(name, 24)) as HTMLButtonElement;
+    const prev = round('back', t('previous'), () => go(-1));
+    const next = round('chevron', t('next'), () => go(1));
+    const closeBtn = round('close', t('close'), () => close());
+    const picture = h('div', { class: 'min-w-0 flex-1 flex items-center justify-center' });
+    const side = h('div', { class: 'w-full max-w-md landscape:w-[24rem] shrink-0 space-y-5' });
 
-  let closed = false;
-  const close = () => {
-    if (closed) return;
-    closed = true;
-    window.removeEventListener('keydown', onKey);
-    document.documentElement.style.overflow = prevOverflow;
-    // Exit: shorter and smaller than the enter.
-    const anim = box.animate?.([{ opacity: 1 }, { opacity: 0 }], { duration: 150, easing: 'ease-out' });
-    if (anim) anim.onfinish = () => box.remove();
-    else box.remove();
-    trigger.focus({ preventScroll: true });
-  };
-  const onKey = (e: KeyboardEvent) => {
-    if (e.key === 'Escape') {
-      e.preventDefault();
-      close();
-    }
-  };
-  window.addEventListener('keydown', onKey);
-  window.addEventListener('hashchange', () => close(), { once: true });
-
-  const stop = (e: Event) => e.stopPropagation();
-
-  const closeBtn = h(
-    'button',
-    {
-      class:
-        'absolute top-[max(0.75rem,env(safe-area-inset-top))] right-3 grid place-items-center w-11 h-11 ' +
-        'rounded-full bg-white/10 text-white hover:bg-white/20 transition-colors duration-150',
-      'aria-label': t('close'),
-      onclick: (e: Event) => {
-        stop(e);
-        close();
+    const box = h(
+      'div',
+      {
+        class:
+          'fixed inset-0 z-50 bg-bg text-ink overflow-y-auto overscroll-contain animate-fade-in ' +
+          'px-[max(1.25rem,env(safe-area-inset-left))] py-[max(1.25rem,env(safe-area-inset-top))]',
+        role: 'dialog',
+        'aria-modal': 'true',
+        'aria-label': t('yourPhoto'),
       },
-    },
-    icon('close', 22),
-  );
-
-  // On the booth itself a download makes no sense – guests take the photo
-  // with them by scanning the code. On a phone it is the other way round.
-  const booth = onBoothDevice();
-  const actions: (Node | string)[] = [];
-  if (!booth) {
-    // Prepare the file now: iOS only opens the share sheet ("Save Image" →
-    // straight into Photos) when it is called right in the tap.
-    let file: File | null = null;
-    void fetch(api.photoUrl(photo.token))
-      .then((r) => r.blob())
-      .then((b) => {
-        file = new File([b], `${photo.ulid}.jpg`, { type: b.type || 'image/jpeg' });
-      })
-      .catch(() => {});
-    actions.push(
-      h(
-        'a',
-        {
-          class: cls.button,
-          href: api.photoUrl(photo.token),
-          download: `${photo.ulid}.jpg`,
-          onclick: (e: Event) => {
-            stop(e);
-            if (file && navigator.canShare?.({ files: [file] })) {
-              e.preventDefault();
-              navigator.share({ files: [file] }).catch(() => {});
-            }
-          },
-        },
-        ...label(t('savePhoto'), 'download'),
-      ),
-    );
-  } else if (shareReachable()) {
-    actions.push(
       h(
         'div',
-        { class: 'flex items-center gap-3 text-sm text-slate-300', onclick: stop },
-        h('img', {
-          class: 'w-24 h-24 rounded-lg bg-white p-1',
-          src: api.qrUrl(photo.token),
-          alt: t('photoCodeAlt'),
-        }),
-        h('span', { class: 'max-w-40 text-pretty' }, t('photoCodeHint')),
+        { class: 'min-h-full flex flex-col gap-5' },
+        h('div', { class: 'flex justify-end gap-2' }, prev, next, closeBtn),
+        h('div', { class: 'flex-1 flex flex-col landscape:flex-row items-center justify-center gap-8' }, picture, side),
       ),
     );
-  }
-  if (allowDelete) {
-    actions.push(
-      h(
-        'button',
-        {
-          class: cls.danger,
-          onclick: async (e: Event) => {
-            stop(e);
-            if (!confirm(t('confirmDelete'))) return;
-            try {
-              await api.deletePhoto(photo.token);
-              close();
-              void renderGallery(app); // refresh the grid
-            } catch {
-              /* ignore */
-            }
-          },
-        },
-        ...label(t('delete'), 'trash'),
-      ),
-    );
-  }
 
-  const box = h(
-    'div',
-    {
-      class:
-        'fixed inset-0 z-50 bg-black/90 backdrop-blur-sm grid place-items-center p-4 ' +
-        'overflow-y-auto overscroll-contain animate-fade-in',
-      role: 'dialog',
-      'aria-modal': 'true',
-      'aria-label': 'Foto',
-      onclick: close,
-    },
-    closeBtn,
-    h(
-      'div',
-      { class: 'flex flex-col items-center gap-4 animate-dialog-in' },
-      h('img', {
-        class: 'max-h-[78vh] max-w-full rounded-2xl shadow-2xl photo-outline',
-        src: api.photoUrl(photo.token),
-        alt: 'Foto',
-        onclick: stop,
-      }),
-      h('div', { class: 'flex items-center gap-4 flex-wrap justify-center' }, ...actions),
-    ),
-  );
-  app.append(box);
-  closeBtn.focus({ preventScroll: true });
+    const close = () => {
+      window.removeEventListener('keydown', onKey);
+      document.documentElement.style.overflow = overflow;
+      box.remove();
+      (body.children[i] as HTMLElement | undefined)?.focus();
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') close();
+      else if (e.key === 'ArrowLeft') go(-1);
+      else if (e.key === 'ArrowRight') go(1);
+      else return;
+      e.preventDefault();
+    };
+    const go = (dir: 1 | -1) => {
+      if (!photos[i + dir]) return;
+      i += dir;
+      draw();
+      if (i > photos.length - 8) void loadMore().then(() => (next.disabled = !photos[i + 1])).catch(() => {});
+    };
+
+    const draw = () => {
+      const photo = photos[i]!;
+      prev.disabled = i === 0;
+      next.disabled = !photos[i + 1];
+      picture.replaceChildren(
+        h('img', {
+          class: 'photo-paper max-w-full max-h-[60dvh] landscape:max-h-[calc(100dvh-8rem)] object-contain',
+          src: api.photoUrl(photo.token),
+          alt: t('yourPhoto'),
+          ...(photo.width && photo.height ? { width: photo.width, height: photo.height } : {}),
+        }),
+      );
+      side.replaceChildren(...actions(photo));
+    };
+
+    // On the booth guests take the photo along with their phone; on a phone
+    // it is saved right here.
+    const actions = (photo: Photo): (Node | string)[] => {
+      const out: (Node | string)[] = [];
+      const status = statusLine();
+      if (onBoothDevice()) {
+        if (o?.kiosk_show_qr) out.push(sharePanel(photo, hotspot, false));
+        if (o?.kiosk_show_print && printers > 0) {
+          const print = h('button', { type: 'button', class: cls.button + ' w-full' }, ...label(t('print'), 'printer')) as HTMLButtonElement;
+          print.addEventListener('click', async () => {
+            print.disabled = true;
+            status.show(t('printSending'));
+            try {
+              await api.print(photo.token);
+              status.show(t('printing'), 'success');
+            } catch (e) {
+              status.show(e instanceof Error ? e.message : t('printError'), 'error');
+            } finally {
+              print.disabled = false;
+            }
+          });
+          out.push(print);
+        }
+      } else {
+        // Prepare the file now: iOS only opens the share sheet ("Save Image" →
+        // straight into Photos) when it is called right in the tap.
+        let file: File | null = null;
+        void fetch(api.photoUrl(photo.token))
+          .then((r) => r.blob())
+          .then((b) => (file = new File([b], `${photo.ulid}.jpg`, { type: b.type || 'image/jpeg' })))
+          .catch(() => {});
+        out.push(
+          h(
+            'a',
+            {
+              class: cls.button + ' w-full',
+              href: api.photoUrl(photo.token),
+              download: `${photo.ulid}.jpg`,
+              onclick: (e: Event) => {
+                if (file && navigator.canShare?.({ files: [file] })) {
+                  e.preventDefault();
+                  navigator.share({ files: [file] }).catch(() => {});
+                }
+              },
+            },
+            ...label(t('savePhoto'), 'download'),
+          ),
+        );
+      }
+      if (o?.allow_delete_gallery) {
+        let sure = false;
+        const del = h('button', { type: 'button', class: cls.ghost + ' w-full' }, ...label(t('delete'), 'trash')) as HTMLButtonElement;
+        del.addEventListener('click', async () => {
+          if (!sure) {
+            sure = true;
+            del.className = cls.danger + ' w-full';
+            del.replaceChildren(...label(t('deleteAsk'), 'trash'));
+            return;
+          }
+          try {
+            await api.deletePhoto(photo.token);
+            close();
+            void renderGallery(app);
+          } catch {
+            status.show(t('deleteFailed'), 'error');
+          }
+        });
+        out.push(del);
+      }
+      out.push(status);
+      return out;
+    };
+
+    draw();
+    app.append(box);
+    window.addEventListener('keydown', onKey);
+    onLeave(() => {
+      window.removeEventListener('keydown', onKey);
+      document.documentElement.style.overflow = overflow;
+    });
+    closeBtn.focus({ preventScroll: true });
+  }
 }

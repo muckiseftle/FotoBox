@@ -1,29 +1,16 @@
-//! Collage / multi-shot: settings plus an endpoint that composes several
-//! already-captured photos into one collage image (and removes the sources).
+//! Collage / multi-shot: an endpoint that composes several already-captured
+//! photos into one collage image (and removes the sources). Settings: `options.rs`.
 
-use crate::auth::AdminAuth;
 use crate::error::ApiError;
 use crate::state::AppState;
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::Json;
 use chrono::Local;
-use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde::Deserialize;
 use snap_core::ids;
 use snap_core::models::{NewPhoto, Photo};
-use snap_core::settings::{self, keys};
-
-#[derive(Serialize, Deserialize)]
-pub struct CollageSettings {
-    pub enabled: bool,
-    /// `grid2x2` | `strip1x3` | `strip1x4` | `duo1x2` | `grid2x3`
-    pub layout: String,
-    /// Countdown seconds before each shot.
-    pub countdown_seconds: i64,
-    /// Seconds each shot is shown before the next countdown.
-    pub review_seconds: i64,
-}
+use snap_core::settings::keys;
 
 /// Map a layout id to (cols, rows, shot count).
 pub fn layout_dims(layout: &str) -> (u32, u32, usize) {
@@ -36,55 +23,6 @@ pub fn layout_dims(layout: &str) -> (u32, u32, usize) {
     }
 }
 
-fn flag(v: bool) -> &'static str {
-    if v {
-        "true"
-    } else {
-        "false"
-    }
-}
-
-pub async fn get_collage(State(st): State<AppState>) -> Result<Json<CollageSettings>, ApiError> {
-    Ok(Json(CollageSettings {
-        enabled: settings::get_or(&st.db, keys::COLLAGE_ENABLED, "false").await? == "true",
-        layout: settings::get_or(&st.db, keys::COLLAGE_LAYOUT, "grid2x2").await?,
-        countdown_seconds: settings::get_or(&st.db, keys::COLLAGE_COUNTDOWN, "3")
-            .await?
-            .parse()
-            .unwrap_or(3),
-        review_seconds: settings::get_or(&st.db, keys::COLLAGE_REVIEW, "2")
-            .await?
-            .parse()
-            .unwrap_or(2),
-    }))
-}
-
-pub async fn set_collage(
-    _admin: AdminAuth,
-    State(st): State<AppState>,
-    Json(s): Json<CollageSettings>,
-) -> Result<Json<Value>, ApiError> {
-    settings::set(&st.db, keys::COLLAGE_ENABLED, flag(s.enabled)).await?;
-    let layout = match s.layout.as_str() {
-        "strip1x3" | "strip1x4" | "duo1x2" | "grid2x3" | "grid2x2" => s.layout.as_str(),
-        _ => "grid2x2",
-    };
-    settings::set(&st.db, keys::COLLAGE_LAYOUT, layout).await?;
-    settings::set(
-        &st.db,
-        keys::COLLAGE_COUNTDOWN,
-        &s.countdown_seconds.clamp(0, 10).to_string(),
-    )
-    .await?;
-    settings::set(
-        &st.db,
-        keys::COLLAGE_REVIEW,
-        &s.review_seconds.clamp(0, 10).to_string(),
-    )
-    .await?;
-    Ok(Json(json!({ "ok": true })))
-}
-
 #[derive(Deserialize)]
 pub struct ComposeReq {
     /// Share tokens of the already-captured shots, in order.
@@ -94,7 +32,7 @@ pub struct ComposeReq {
 
 /// Compose the given shots into a single collage photo, delete the sources,
 /// and return the new photo. The shots are produced by the normal capture
-/// endpoint so chroma-key/auto-print of the individual frames already applied.
+/// endpoint (with `collage: true`), so background and look are already applied.
 pub async fn compose(
     State(st): State<AppState>,
     Json(req): Json<ComposeReq>,
@@ -114,6 +52,15 @@ pub async fn compose(
         sources.push(bytes);
     }
 
+    let paper = match crate::options::text(&st, keys::COLLAGE_PAPER)
+        .await?
+        .as_str()
+    {
+        "black" => [16, 14, 20],
+        "brand" => crate::branding::rgb(&crate::branding::load_theme(&st).await?.primary),
+        _ => [255, 255, 255],
+    };
+
     // Compose off the async runtime (CPU-bound).
     let jpeg =
         tokio::task::spawn_blocking(move || -> Result<Vec<u8>, snap_imaging::ImagingError> {
@@ -121,7 +68,7 @@ pub async fn compose(
                 .iter()
                 .map(|b| snap_imaging::decode(b))
                 .collect::<Result<Vec<_>, _>>()?;
-            let collage = snap_imaging::compose_collage(&imgs, cols, rows);
+            let collage = snap_imaging::compose_collage(&imgs, cols, rows, paper);
             snap_imaging::encode_jpeg(&collage, 90)
         })
         .await

@@ -1,5 +1,5 @@
-//! Printing API: printer status, submitting prints, the job queue, print
-//! settings, plus auto-print and per-photo print limits.
+//! Printing API: printer status, submitting prints, the job queue, plus
+//! auto-print and per-photo print limits. Settings live in `options.rs`.
 
 use crate::auth::AdminAuth;
 use crate::error::ApiError;
@@ -7,20 +7,20 @@ use crate::state::AppState;
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::Json;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::{json, Value};
 use snap_core::models::{print_jobs, Photo};
-use snap_core::settings::{self, keys};
+use snap_core::settings::keys;
 use snap_print::{JobState, PrintError, PrintOptions};
 
-#[derive(Debug, Serialize, Deserialize)]
-pub struct PrintSettings {
-    pub printer: String,
-    pub copies: u32,
-    pub media: String,
-    pub auto_print: bool,
+struct PrintSettings {
+    printer: String,
+    copies: u32,
+    media: String,
+    /// What guests may ask for at once.
+    max_copies: u32,
     /// Max prints per photo, 0 = unlimited.
-    pub limit: i64,
+    limit: i64,
 }
 
 fn print_err(e: PrintError) -> ApiError {
@@ -37,19 +37,20 @@ fn job_state_str(s: JobState) -> &'static str {
     }
 }
 
-/// Detected printers plus the current print settings.
+/// Detected printers.
 pub async fn printers(
     _admin: AdminAuth,
     State(st): State<AppState>,
 ) -> Result<Json<Value>, ApiError> {
     let printers = st.printer.list_printers().await.map_err(print_err)?;
-    let settings = load_settings(&st).await?;
-    Ok(Json(json!({ "printers": printers, "settings": settings })))
+    Ok(Json(json!({ "printers": printers })))
 }
 
 #[derive(Deserialize)]
 pub struct PrintReq {
     token: String,
+    /// Chosen by the guest (only when the admin allows more than one).
+    copies: Option<u32>,
 }
 
 /// Print a photo identified by its share token.
@@ -58,7 +59,7 @@ pub async fn print_photo(
     Json(req): Json<PrintReq>,
 ) -> Result<Json<Value>, ApiError> {
     let photo = Photo::by_token(&st.db, &req.token).await?;
-    let result = do_print(&st, &photo).await?;
+    let result = do_print(&st, &photo, req.copies).await?;
     Ok(Json(result))
 }
 
@@ -87,52 +88,22 @@ pub async fn jobs(_admin: AdminAuth, State(st): State<AppState>) -> Result<Json<
     Ok(Json(json!({ "jobs": jobs })))
 }
 
-pub async fn get_settings(
-    _admin: AdminAuth,
-    State(st): State<AppState>,
-) -> Result<Json<PrintSettings>, ApiError> {
-    Ok(Json(load_settings(&st).await?))
-}
-
-pub async fn set_settings(
-    _admin: AdminAuth,
-    State(st): State<AppState>,
-    Json(s): Json<PrintSettings>,
-) -> Result<Json<Value>, ApiError> {
-    settings::set(&st.db, keys::PRINTER, &s.printer).await?;
-    settings::set(&st.db, keys::PRINT_COPIES, &s.copies.to_string()).await?;
-    settings::set(&st.db, keys::PRINT_MEDIA, &s.media).await?;
-    settings::set(
-        &st.db,
-        keys::AUTO_PRINT,
-        if s.auto_print { "true" } else { "false" },
-    )
-    .await?;
-    settings::set(&st.db, keys::PRINT_LIMIT, &s.limit.to_string()).await?;
-    Ok(Json(json!({ "ok": true })))
-}
-
 // ---- Shared logic ----------------------------------------------------------
 
-pub(crate) async fn load_settings(st: &AppState) -> Result<PrintSettings, ApiError> {
+async fn load_settings(st: &AppState) -> Result<PrintSettings, ApiError> {
+    use crate::options::{int, text};
     Ok(PrintSettings {
-        printer: settings::get_or(&st.db, keys::PRINTER, "").await?,
-        copies: settings::get_or(&st.db, keys::PRINT_COPIES, "1")
-            .await?
-            .parse()
-            .unwrap_or(1),
-        media: settings::get_or(&st.db, keys::PRINT_MEDIA, "").await?,
-        auto_print: settings::get_or(&st.db, keys::AUTO_PRINT, "false").await? == "true",
-        limit: settings::get_or(&st.db, keys::PRINT_LIMIT, "0")
-            .await?
-            .parse()
-            .unwrap_or(0),
+        printer: text(st, keys::PRINTER).await?,
+        copies: int(st, keys::PRINT_COPIES).await? as u32,
+        media: text(st, keys::PRINT_MEDIA).await?,
+        max_copies: int(st, keys::PRINT_MAX_COPIES).await? as u32,
+        limit: int(st, keys::PRINT_LIMIT).await?,
     })
 }
 
 /// Submit a print for a photo, enforcing the limit and recording the job.
 /// Honest failures (e.g. "kein Papier") are stored and returned as errors.
-pub(crate) async fn do_print(st: &AppState, photo: &Photo) -> Result<Value, ApiError> {
+async fn do_print(st: &AppState, photo: &Photo, wanted: Option<u32>) -> Result<Value, ApiError> {
     let settings = load_settings(st).await?;
 
     let available = st.printer.list_printers().await.map_err(print_err)?;
@@ -164,7 +135,10 @@ pub(crate) async fn do_print(st: &AppState, photo: &Photo) -> Result<Value, ApiE
     }
 
     let opts = PrintOptions {
-        copies: settings.copies.max(1),
+        copies: match wanted {
+            Some(n) if settings.max_copies > 1 => n.clamp(1, settings.max_copies),
+            _ => settings.copies.max(1),
+        },
         media: (!settings.media.is_empty()).then(|| settings.media.clone()),
         fit: true,
     };
@@ -192,14 +166,13 @@ pub(crate) async fn do_print(st: &AppState, photo: &Photo) -> Result<Value, ApiE
 
 /// Print automatically after capture when enabled (best-effort).
 pub(crate) async fn maybe_autoprint(st: &AppState, photo: &Photo) {
-    let auto = settings::get_or(&st.db, keys::AUTO_PRINT, "false")
+    if !crate::options::flag(st, keys::AUTO_PRINT)
         .await
-        .unwrap_or_default()
-        == "true";
-    if !auto {
+        .unwrap_or(false)
+    {
         return;
     }
-    match do_print(st, photo).await {
+    match do_print(st, photo, None).await {
         Ok(_) => tracing::info!("auto-print queued for photo {}", photo.ulid),
         Err(e) => tracing::warn!("auto-print failed: {}", e.message),
     }

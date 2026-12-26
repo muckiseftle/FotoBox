@@ -3,7 +3,7 @@
 
 use snap_core::{
     db,
-    models::{NewPhoto, Photo},
+    models::{Event, NewPhoto, Photo},
     settings,
 };
 
@@ -57,4 +57,58 @@ async fn migrate_settings_and_photos_roundtrip() {
         Photo::by_token(&pool, "does-not-exist").await,
         Err(snap_core::Error::NotFound)
     ));
+}
+
+/// Each event keeps its own design and settings; box settings are shared.
+#[tokio::test]
+async fn settings_belong_to_the_active_event() {
+    use settings::keys;
+    let dir = tempfile::tempdir().unwrap();
+    let pool = db::connect(&dir.path().join("test.db")).await.unwrap();
+    let get = |k: &'static str| {
+        let pool = pool.clone();
+        async move { settings::get_or(&pool, k, "-").await.unwrap() }
+    };
+
+    let a = Event::create(&pool, "Hochzeit").await.unwrap();
+    let b = Event::create(&pool, "Firmenfeier").await.unwrap();
+    settings::set(&pool, keys::ACTIVE_EVENT, &a.ulid)
+        .await
+        .unwrap();
+    settings::set(&pool, keys::COUNTDOWN_SECONDS, "5")
+        .await
+        .unwrap();
+    settings::set(&pool, keys::PRINTER, "Selphy").await.unwrap();
+    settings::event_set(&pool, &a.ulid, keys::EXPORT_TOKEN, "geheim")
+        .await
+        .unwrap();
+
+    settings::set(&pool, keys::ACTIVE_EVENT, &b.ulid)
+        .await
+        .unwrap();
+    assert_eq!(get(keys::COUNTDOWN_SECONDS).await, "-");
+    assert_eq!(get(keys::PRINTER).await, "Selphy");
+
+    settings::event_copy(&pool, &a.ulid, &b.ulid).await.unwrap();
+    assert_eq!(get(keys::COUNTDOWN_SECONDS).await, "5");
+    settings::set(&pool, keys::COUNTDOWN_SECONDS, "10")
+        .await
+        .unwrap();
+    assert_eq!(
+        settings::event_with(&pool, keys::EXPORT_TOKEN, "geheim")
+            .await
+            .unwrap(),
+        Some(a.ulid.clone())
+    );
+
+    settings::set(&pool, keys::ACTIVE_EVENT, &a.ulid)
+        .await
+        .unwrap();
+    assert_eq!(get(keys::COUNTDOWN_SECONDS).await, "5");
+
+    Event::delete(&pool, b.id).await.unwrap();
+    assert!(settings::event_get(&pool, &b.ulid, keys::COUNTDOWN_SECONDS)
+        .await
+        .unwrap()
+        .is_none());
 }
