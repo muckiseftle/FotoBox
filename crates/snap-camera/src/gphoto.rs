@@ -6,6 +6,7 @@
 //! Tested against libgphoto2's virtual Nikon D750 (`--enable-vusb`), see
 //! `docs/kamera-drucker.md`.
 
+use crate::caution;
 use crate::exposure::{
     self, best_aperture, nearest_bias, nearest_time, next_time, same_time, Dial, Exposure, Light,
     LightSettings,
@@ -14,9 +15,11 @@ use crate::{CameraBackend, CameraError, CameraInfo, CaptureResult};
 use gphoto2::error::ErrorKind;
 use gphoto2::libgphoto2_sys;
 use gphoto2::list::CameraDescriptor;
-use gphoto2::widget::{RadioWidget, ToggleWidget};
+use gphoto2::widget::{RadioWidget, ToggleWidget, Widget};
+use std::cell::Cell;
 use std::ffi::{c_char, c_void, CStr};
 use std::io::Cursor;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
 pub struct GPhotoCamera {
@@ -39,6 +42,8 @@ pub struct GPhotoCamera {
     shot_hint: Option<String>,
     /// Photos in a row with another shutter speed than asked for.
     misses: u32,
+    /// It stopped answering while settings were read or written.
+    lost: Cell<bool>,
 }
 
 /// What became of a setting.
@@ -60,6 +65,18 @@ static LAST_LOGGED: Mutex<String> = Mutex::new(String::new());
 /// The return code alone is mostly just "Unspecified error".
 static LAST_WORDS: Mutex<Option<String>> = Mutex::new(None);
 
+/// The driver reported that the camera did not answer. When changing a setting
+/// this gets lost: it looks for another setting of that name, finds none and
+/// returns "Bad parameters".
+static SILENT: AtomicBool = AtomicBool::new(false);
+
+/// No device, timeout, answer missing or cut off, I/O error (ptp2/ptp.h).
+fn tells_of_silence(words: &str) -> bool {
+    ["0x02f9", "0x02fa", "0x02fd", "0x02fe", "0x02ff"]
+        .iter()
+        .any(|code| words.contains(code))
+}
+
 unsafe extern "C" fn remember(
     _: *mut libgphoto2_sys::GPContext,
     text: *const c_char,
@@ -70,6 +87,9 @@ unsafe extern "C" fn remember(
     }
     // SAFETY: libgphoto2 passes a NUL-terminated string that lives for the call.
     let text = unsafe { CStr::from_ptr(text) }.to_string_lossy();
+    if tells_of_silence(&text) {
+        SILENT.store(true, Ordering::Relaxed);
+    }
     if let Ok(mut logged) = LAST_LOGGED.lock() {
         if *logged != text {
             tracing::warn!("camera driver: {text}");
@@ -141,6 +161,7 @@ impl GPhotoCamera {
             hint: None,
             shot_hint: None,
             misses: 0,
+            lost: Cell::new(false),
         };
         cam.prepare();
         Ok(cam)
@@ -149,12 +170,12 @@ impl GPhotoCamera {
     /// Settings the photo booth depends on. A camera without them is fine.
     fn prepare(&self) {
         for key in ["imagequality", "imageformat"] {
-            let Ok(w) = self.camera.config_key::<RadioWidget>(key).wait() else {
+            let Some((w, current)) = self.setting(key) else {
                 continue;
             };
             let choices: Vec<String> = w.choices_iter().collect();
-            if let Some(jpeg) = jpeg_choice(&w.choice(), &choices) {
-                tracing::info!("camera: {key} {} -> {jpeg}", w.choice());
+            if let Some(jpeg) = jpeg_choice(&current, &choices) {
+                tracing::info!("camera: {key} {current} -> {jpeg}");
                 let set = w
                     .set_choice(jpeg)
                     .and_then(|()| self.camera.set_config(&w).wait());
@@ -184,13 +205,41 @@ impl GPhotoCamera {
         }
     }
 
+    /// A setting with a list of values, and its current one. `None` if the
+    /// camera does not have it, or no longer answers.
+    fn setting(&self, key: &str) -> Option<(RadioWidget, String)> {
+        if self.lost.get() {
+            return None;
+        }
+        SILENT.store(false, Ordering::Relaxed);
+        // As `Widget`: asking for a `RadioWidget` right away prints the value
+        // when it turns out to be something else, see `current_choice`.
+        match self.camera.config_key::<Widget>(key).wait() {
+            Ok(Widget::Radio(w)) => {
+                let now = current_choice(&w);
+                Some((w, now))
+            }
+            Ok(_) => None,
+            Err(e) => {
+                self.note_silence(&e);
+                None
+            }
+        }
+    }
+
+    /// Every further question would take its 20 seconds to fail.
+    fn note_silence(&self, e: &gphoto2::Error) {
+        if is_silence(&e.kind()) || SILENT.load(Ordering::Relaxed) {
+            self.lost.set(true);
+        }
+    }
+
     /// Set a choice. `pick` gets the current value and everything on offer and
     /// answers with the wanted one, or `None` to leave it.
     fn choose(&self, key: &str, pick: impl Fn(&str, &[String]) -> Option<String>) -> Setting {
-        let Ok(w) = self.camera.config_key::<RadioWidget>(key).wait() else {
+        let Some((w, current)) = self.setting(key) else {
             return Setting::Missing;
         };
-        let current = w.choice();
         let choices: Vec<String> = w.choices_iter().collect();
         let Some(wanted) = pick(&current, &choices) else {
             return Setting::Missing;
@@ -207,7 +256,8 @@ impl GPhotoCamera {
                 Setting::Done
             }
             Err(e) => {
-                tracing::debug!("camera: {key} stays at {current}: {e}");
+                tracing::info!("camera: {key} stays at {current}: {e}");
+                self.note_silence(&e);
                 Setting::Refused
             }
         }
@@ -216,22 +266,23 @@ impl GPhotoCamera {
     fn iso_is_automatic(&self) -> bool {
         [("isoauto", "On"), ("autoiso", "On"), ("iso", "Auto")]
             .into_iter()
-            .any(|(key, on)| {
-                let w = self.camera.config_key::<RadioWidget>(key).wait();
-                w.is_ok_and(|w| w.choice() == on)
-            })
+            .any(|(key, on)| self.setting(key).is_some_and(|(_, now)| now == on))
     }
 
     fn read_dial(&self) -> Dial {
         ["expprogram", "autoexposuremodedial", "autoexposuremode"]
             .into_iter()
-            .find_map(|key| self.camera.config_key::<RadioWidget>(key).wait().ok())
-            .map_or(Dial::Unknown, |w| Dial::parse(&w.choice()))
+            .find_map(|key| self.setting(key))
+            .map_or(Dial::Unknown, |(_, now)| Dial::parse(&now))
     }
 
     /// Give the camera the values for `self.light`, as far as the mode dial
     /// allows. The metering stays with the camera: it chooses the ISO value.
     fn tune(&mut self) {
+        caution::watched(|| self.set_everything());
+    }
+
+    fn set_everything(&mut self) {
         self.hint = None;
         self.expected = None;
         if self.light.light == Light::Camera {
@@ -284,7 +335,7 @@ impl GPhotoCamera {
         let automatic = [switch("isoauto"), switch("autoiso")].contains(&Setting::Done)
             || self.choose("iso", |_, all| all.iter().find(|c| *c == "Auto").cloned())
                 == Setting::Done;
-        if !automatic && self.hint.is_none() {
+        if !automatic && self.hint.is_none() && !self.lost.get() {
             self.hint = Some(
                 "Die ISO-Automatik lässt sich nicht per USB einschalten. Bitte im Menü der Kamera einschalten (Nikon: Fotoaufnahme → ISO-Empfindlichkeits-Einst. → ISO-Automatik)."
                     .into(),
@@ -386,6 +437,10 @@ impl CameraBackend for GPhotoCamera {
         self.tune();
     }
 
+    fn lost_contact(&self) -> bool {
+        self.lost.get()
+    }
+
     fn recheck(&mut self) {
         if self.light.light == Light::Camera {
             return;
@@ -444,6 +499,37 @@ impl CameraBackend for GPhotoCamera {
             .map_err(explain)?
             .to_vec();
         Ok(bytes)
+    }
+}
+
+/// The camera did not refuse, it did not answer at all.
+fn is_silence(kind: &ErrorKind) -> bool {
+    matches!(
+        kind,
+        ErrorKind::Io
+            | ErrorKind::IoRead
+            | ErrorKind::IoWrite
+            | ErrorKind::IoUsbFind
+            | ErrorKind::Timeout
+    )
+}
+
+/// `w.choice()`, but empty instead of a crash when the driver has no value: it
+/// leaves the pointer at NULL if the camera reports a value that is missing from
+/// its own list, and the gphoto2 crate reads it unchecked.
+fn current_choice(w: &RadioWidget) -> String {
+    // The crate keeps the pointer private. A `RadioWidget` is nothing but that
+    // pointer; Cargo.toml pins the exact version, and the size is checked here.
+    const _: () =
+        assert!(size_of::<RadioWidget>() == size_of::<*mut libgphoto2_sys::CameraWidget>());
+    let mut value: *const c_char = std::ptr::null();
+    unsafe {
+        let widget: *mut libgphoto2_sys::CameraWidget = std::mem::transmute_copy(w);
+        libgphoto2_sys::gp_widget_get_value(widget, std::ptr::addr_of_mut!(value).cast::<c_void>());
+        if value.is_null() {
+            return String::new();
+        }
+        CStr::from_ptr(value).to_string_lossy().into_owned()
     }
 }
 
@@ -610,6 +696,18 @@ fn jpeg_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_silent_camera_is_not_a_refusal() {
+        assert!(tells_of_silence(
+            "The property 'Shutter Speed' / 0x500d was not set (0x02ff: PTP I/O Error)"
+        ));
+        assert!(!tells_of_silence(
+            "The property 'Shutter Speed' / 0x500d was not set (0x2019: PTP Device Busy)"
+        ));
+        assert!(is_silence(&ErrorKind::Timeout));
+        assert!(!is_silence(&ErrorKind::BadParameters));
+    }
 
     #[test]
     fn nikon_quality_goes_to_jpeg_fine() {

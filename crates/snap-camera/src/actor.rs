@@ -13,8 +13,8 @@
 
 use crate::finder::{Finder, NoCamera};
 use crate::{
-    exposure, CameraBackend, CameraError, CameraInfo, CameraState, CaptureResult, Exposure,
-    LightSettings, Preference, PreviewFrame,
+    caution, exposure, CameraBackend, CameraError, CameraInfo, CameraState, CaptureResult,
+    Exposure, Light, LightSettings, Preference, PreviewFrame,
 };
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -34,6 +34,9 @@ const REPLUG_GRACE: Duration = Duration::from_secs(8);
 const MAX_FAILURES: u32 = 10;
 /// … at most this often.
 const REOPEN_INTERVAL: Duration = Duration::from_secs(20);
+
+/// Shown when the booth leaves the settings of the camera alone.
+const HANDS_OFF: &str = "Die Kamera kam mit dem automatischen Einstellen nicht zurecht. Sie macht Fotos mit den Werten, die an ihr eingestellt sind. Für einen neuen Versuch unten eine Stufe antippen.";
 
 enum Command {
     Detect(oneshot::Sender<Result<CameraInfo, CameraError>>),
@@ -131,9 +134,12 @@ impl CameraHandle {
         }
     }
 
-    /// Ask the actor to shut down its thread.
+    /// Let go of the camera and end the actor. Returns once that is done.
     pub async fn shutdown(&self) {
         let _ = self.cmd_tx.send(Command::Shutdown).await;
+        // The actor drops the sender after the camera.
+        let mut info = self.info_rx.clone();
+        while info.changed().await.is_ok() {}
     }
 }
 
@@ -174,12 +180,12 @@ pub(crate) fn spawn(
         .name("camera-actor".to_string())
         .spawn(move || {
             let mut finder = finder();
-            let mut backend = finder.open();
-            backend.set_light(light);
+            let backend = finder.open();
             let mut actor = Actor {
                 finder,
                 backend,
                 light,
+                hands_off: caution::went_wrong(),
                 viewers: 0,
                 failures: 0,
                 lost_at: None,
@@ -189,6 +195,8 @@ pub(crate) fn spawn(
                 info_tx,
                 exposure_tx,
             };
+            actor.publish();
+            actor.apply_light();
             actor.publish();
             actor.run(cmd_rx);
         })
@@ -218,8 +226,12 @@ pub(crate) fn spawn(
 
 struct Actor {
     finder: Finder,
+    // Before the senders: see `CameraHandle::shutdown`.
     backend: Box<dyn CameraBackend>,
     light: LightSettings,
+    /// Changing settings upset the camera: leave them alone until the operator
+    /// asks for another attempt.
+    hands_off: bool,
     viewers: usize,
     /// Failed frames or shots in a row.
     failures: u32,
@@ -294,6 +306,7 @@ impl Actor {
         match cmd {
             Command::Detect(resp) => {
                 self.finder.start_over();
+                self.try_settings_again();
                 self.reopen();
                 let _ = resp.send(Ok(self.info_tx.borrow().clone()));
             }
@@ -314,6 +327,7 @@ impl Actor {
                     Err(e) => self.failed(e),
                 }
                 let _ = resp.send(result);
+                self.calm_down();
             }
             Command::Prefer(wanted, resp) => {
                 let before = self.finder.preference();
@@ -334,7 +348,8 @@ impl Actor {
             }
             Command::Light(light, resp) => {
                 self.light = light;
-                self.backend.set_light(light);
+                self.try_settings_again();
+                self.apply_light();
                 self.publish();
                 let _ = resp.send(());
             }
@@ -361,8 +376,36 @@ impl Actor {
             self.reopen();
         } else if self.viewers == 0 && info.hint.is_some() {
             self.backend.recheck();
+            self.calm_down();
         }
         self.publish();
+    }
+
+    /// Hand the wanted exposure to the camera. That comes after the camera was
+    /// announced: whatever goes wrong here must not cost the camera.
+    fn apply_light(&mut self) {
+        let mut light = self.light;
+        if self.hands_off {
+            light.light = Light::Camera;
+        }
+        self.backend.set_light(light);
+        self.calm_down();
+    }
+
+    /// If the camera fell silent over its settings: open it again, and this
+    /// time only take photos.
+    fn calm_down(&mut self) {
+        if self.hands_off || !self.backend.lost_contact() {
+            return;
+        }
+        tracing::warn!("camera: no answer while changing settings, leaving them alone from now on");
+        self.hands_off = true;
+        self.reopen();
+    }
+
+    fn try_settings_again(&mut self) {
+        self.hands_off = false;
+        caution::clear();
     }
 
     /// Let go of the camera, then search. In this order: the same camera cannot
@@ -375,7 +418,6 @@ impl Actor {
 
     fn replace(&mut self, backend: Box<dyn CameraBackend>) {
         self.backend = backend;
-        self.backend.set_light(self.light);
         let _ = self.exposure_tx.send(None);
         self.failures = 0;
         self.reopened = Instant::now();
@@ -385,6 +427,8 @@ impl Actor {
             tracing::info!("camera: using {} ({})", info.model, info.backend);
         }
         self.rest();
+        self.publish();
+        self.apply_light();
         self.publish();
     }
 
@@ -421,6 +465,9 @@ impl Actor {
     fn publish(&self) {
         let mut info = self.backend.info();
         info.problem = self.finder.problem(&info);
+        if self.hands_off && info.backend == "gphoto2" && self.light.light != Light::Camera {
+            info.hint = Some(HANDS_OFF.to_string());
+        }
         self.info_tx.send_if_modified(|cur| {
             let changed = *cur != info;
             if changed {

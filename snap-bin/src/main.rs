@@ -32,6 +32,7 @@ async fn main() -> anyhow::Result<()> {
     let camera = snap_camera::spawn_auto(
         snap_web::camera_preference(&db).await,
         snap_web::camera_light(&db).await,
+        &config.data_dir,
     );
     let printer = Arc::new(snap_print::PrintService::detect());
 
@@ -47,6 +48,30 @@ async fn main() -> anyhow::Result<()> {
         });
     }
 
-    snap_web::serve(db, camera, printer, Arc::new(config)).await?;
+    // Say goodbye to the camera: cut off in the middle of the live view (every
+    // update restarts the service) a DSLR may not answer again until it is
+    // switched off and on.
+    tokio::select! {
+        done = snap_web::serve(db, camera.clone(), printer, Arc::new(config)) => done?,
+        () = told_to_stop() => {
+            let _ = tokio::time::timeout(Duration::from_secs(8), camera.shutdown()).await;
+        }
+    }
     Ok(())
+}
+
+/// Resolves on `systemctl stop` and Ctrl+C.
+async fn told_to_stop() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{signal, SignalKind};
+        if let Ok(mut term) = signal(SignalKind::terminate()) {
+            tokio::select! {
+                _ = term.recv() => {}
+                _ = tokio::signal::ctrl_c() => {}
+            }
+            return;
+        }
+    }
+    let _ = tokio::signal::ctrl_c().await;
 }

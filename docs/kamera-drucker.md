@@ -41,6 +41,10 @@ Steht die Kamera auf M mit festem ISO-Wert, ändert „Automatisch“ nichts, de
 Nach jedem Foto vergleicht die Box die Werte in der Datei mit den gewünschten und meldet, was die Kamera nicht
 übernimmt. **Probefoto machen** zeigt ein Bild und einen Ausschnitt in voller Größe, ohne es zu speichern.
 
+Die Kamera gilt als verbunden, bevor die Box etwas an ihr einstellt. Antwortet sie dabei nicht mehr oder stürzt der
+Treiber ab, verbindet die Box sie neu, lässt die Einstellungen in Ruhe und sagt das auf der Seite. Ein Tipp auf eine
+Stufe oder „Kamera neu suchen“ versucht es wieder.
+
 Fällt die Kamera aus, wartet die Box 8 Sekunden und nimmt dann eine Webcam, falls es eine gibt. Sobald die Kamera
 zurück ist, übernimmt sie wieder.
 
@@ -63,6 +67,7 @@ Bürodrucker im Netzwerk werden angezeigt, aber nur benutzt, wenn sie ausdrückl
 ```bash
 gphoto2 --auto-detect                       # sieht der Treiber die Kamera?
 journalctl -u snapstation | grep camera     # Meldungen der App
+journalctl -u snapstation | grep status=    # Abstürze: „code=dumped“
 sudo /usr/lib/snapstation-os/printer-setup  # Drucker jetzt einrichten
 LC_ALL=C lpstat -v -p                       # eingerichtete Drucker
 ```

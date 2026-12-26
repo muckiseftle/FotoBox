@@ -10,6 +10,7 @@
 //! is used and notices cameras that come and go.
 
 pub mod actor;
+mod caution;
 pub mod exposure;
 mod finder;
 pub mod mjpeg;
@@ -50,8 +51,14 @@ pub const TETHERING: bool = cfg!(target_os = "linux");
 /// may be switched on, unplugged or swapped at any time.
 ///
 /// Order: DSLR via gphoto2 (Linux) → webcam (all platforms) → test picture.
-/// Force one with `SNAP_CAMERA=mock|webcam|gphoto`.
-pub fn spawn_auto(preference: Preference, light: LightSettings) -> CameraHandle {
+/// Force one with `SNAP_CAMERA=mock|webcam|gphoto`. `data_dir` is for the safety
+/// net in [`caution`].
+pub fn spawn_auto(
+    preference: Preference,
+    light: LightSettings,
+    data_dir: &std::path::Path,
+) -> CameraHandle {
+    caution::keep_note_in(data_dir);
     spawn(light, move || finder::Finder::new(preference))
 }
 
@@ -125,6 +132,12 @@ pub trait CameraBackend {
 
     /// Set everything again if the operator turned the mode dial.
     fn recheck(&mut self) {}
+
+    /// The camera stopped answering while its settings were changed. It has to
+    /// be opened afresh.
+    fn lost_contact(&self) -> bool {
+        false
+    }
 
     /// Whether [`preview_frame`](Self::preview_frame) already waits for the
     /// camera's own frame clock (a streaming webcam). The actor then reads

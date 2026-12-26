@@ -22,7 +22,8 @@ nokhwa = { version = "0.10", features = ["input-native"] }
 
 # Real DSLR backend: only on Linux. On other targets MockCamera is used.
 [target.'cfg(target_os = "linux")'.dependencies]
-gphoto2 = "3.4"
+# Exactly this version: gphoto.rs relies on the layout of its widgets.
+gphoto2 = "=3.4.1"
 
 [dev-dependencies]
 tokio = { workspace = true }
